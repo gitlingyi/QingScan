@@ -11,7 +11,7 @@ from PIL import Image
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter
 
-from workspace_core.scanning import _check_size, _fresh_rgb, _local_path, ScanError
+from qingscan.scanning import _check_size, _fresh_rgb, _local_path, ScanError
 from qingscan.photos import read_photo
 
 LIMIT = 256 * 1024 * 1024

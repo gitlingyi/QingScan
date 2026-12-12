@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from qingscan.widgets import Choice, PaperView, button as _button, glyph, label
-from workspace_core.pdf_merge import (
+from qingscan.pdf_merge import (
     MAX_BATCH_BYTES, MAX_MERGE_FILES, MAX_MERGE_PAGES, PdfMergeError, PdfMergeSource,
     _local_pdf_path, _open_snapshot, _OutputStream, _read_snapshot, _shift_bookmarks,
 )
@@ -431,7 +431,7 @@ class PdfDialog(QDialog):
         self._show_pages([])
         QApplication.instance().aboutToQuit.connect(self._shutdown)
         if paths:
-            QTimer.singleShot(0, lambda: self.add_paths(paths))
+            QTimer.singleShot(0, self, lambda: self.add_paths(paths))
 
     def _build(self):
         outer = _vertical(self, 0, 0)

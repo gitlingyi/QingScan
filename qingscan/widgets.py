@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTransform, QP
 from PySide6.QtWidgets import (
     QComboBox, QGraphicsPixmapItem, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout,
 )
-from workspace_core.scanner_ui import ScanImageView
+from qingscan.scanner_ui import ScanImageView
 
 
 def row(parent=None, gap=8):

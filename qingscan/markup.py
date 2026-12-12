@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from .widgets import glyph, Choice
 from .detail import DetailLayer
-from workspace_core.scanner_ui import _ScanWorker
+from qingscan.scanner_ui import _ScanWorker
 from .signature import FORMATS, load_signature, signature_frame
 from .mark_render import Mark, MarkError, Source, compose, export_copy, note_rect
 

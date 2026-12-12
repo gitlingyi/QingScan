@@ -7,9 +7,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from workspace_core import scanning as scan
+from qingscan import scanning as scan
 from qingscan.photos import render_scan_page
-from workspace_core.scanning import ScanError, ScanPageSpec
+from qingscan.scanning import ScanError, ScanPageSpec
 
 
 def fit_page(image: Image.Image, size: tuple[int, int] | None) -> Image.Image:

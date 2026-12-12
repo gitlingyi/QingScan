@@ -1,12 +1,13 @@
-"""Local trial window. Reuse the scanner without starting the AI workspace."""
+"""QingScan desktop application."""
 from pathlib import Path
 import ctypes
 import sys
 
+from qingscan import __version__
+
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
 SAMPLE = HERE / "sample.jpg"
-sys.path[:0] = [str(ROOT / ".runtime" / "qt"), str(ROOT)]
+
 
 
 def offline(event, args):
@@ -16,7 +17,7 @@ def offline(event, args):
 
 sys.addaudithook(offline)
 try:
-    from PySide6.QtCore import Qt, QSize, QTimer, QTranslator, QStandardPaths, QPointF, QUrl
+    from PySide6.QtCore import QLibraryInfo, Qt, QSize, QTimer, QTranslator, QStandardPaths, QPointF, QUrl
     from PySide6.QtGui import (
         QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut, QDesktopServices,
     )
@@ -31,14 +32,14 @@ try:
     from qingscan.widgets import Choice, row, column, button, label, PaperView, glyph, confirm_discard
     from qingscan.home import start_page
 except (ImportError, OSError):
-    ctypes.windll.user32.MessageBoxW(None, "请在本机工作台原目录中启动轻扫，确认扫描组件和 Qt 运行库完整。", "轻扫无法启动", 0x10)
+    ctypes.windll.user32.MessageBoxW(None, "轻扫的运行组件不完整。请关闭窗口，在轻扫目录中运行 setup.cmd 修复环境。", "轻扫无法启动", 0x10)
     raise
 
 
 class TrialWindow(PhotoSession):
     def _build_ui(self):
         self.setWindowFlags(Qt.WindowType.Window)
-        self.setWindowTitle("轻扫  ·  本地试用版  0.4.0")
+        self.setWindowTitle(f"轻扫  ·  独立版  {__version__}")
         self.setAcceptDrops(True)
         self.setMinimumSize(900, 540)
         screen = self.screen().availableGeometry()
@@ -60,7 +61,7 @@ class TrialWindow(PhotoSession):
         self.home_btn = button(" 首页", self._go_home, "link", "返回工具首页，保留当前扫描")
         self.home_btn.setIcon(glyph("back"))
         top.addWidget(self.home_btn)
-        self.edition = label("本地试用版", "muted")
+        self.edition = label("独立版", "muted")
         top.addWidget(self.edition)
         self.file_label = label("", "muted")
         self.file_label.setMinimumWidth(0)
@@ -606,7 +607,7 @@ class TrialWindow(PhotoSession):
         event.accept()
         tile = self._tile(event)
         paths = [u.toLocalFile() for u in urls]
-        QTimer.singleShot(0, lambda: self.open_files(paths, tile.key if tile else None))
+        QTimer.singleShot(0, self, lambda: self.open_files(paths, tile.key if tile else None))
 
     def open_files(self, paths, key=None):
         if not paths or self.busy:
@@ -641,7 +642,7 @@ class TrialWindow(PhotoSession):
 
 
 def main():
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("QingScan.Trial")
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("QingScan.Desktop")
     app = QApplication([sys.argv[0]])
     app.setApplicationName("轻扫")
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
@@ -649,15 +650,11 @@ def main():
     app.setFont(QFont("Microsoft YaHei UI", 10))
     app.setWindowIcon(QIcon(str(HERE / "scan.ico")))
     translator = QTranslator(app)
-    if translator.load(str(ROOT / ".runtime/qt/PySide6/translations/qtbase_zh_CN.qm")):
+    if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(translator)
     app.setStyleSheet((HERE / 'style.qss').read_text(encoding='utf-8'))
     window = TrialWindow()
     window.show()
     if len(sys.argv) > 1:
-        QTimer.singleShot(0, lambda: window.open_files(sys.argv[1:]))
+        QTimer.singleShot(0, window, lambda: window.open_files(sys.argv[1:]))
     return app.exec()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

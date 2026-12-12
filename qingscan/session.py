@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from workspace_core.scanner_ui import ScannerDialog, _PageOperationError, _ScanPageState, _display_image
-from workspace_core.scanning import (
+from qingscan.scanner_ui import ScannerDialog, _PageOperationError, _ScanPageState, _display_image
+from qingscan.scanning import (
     MAX_FILE_BYTES, MAX_SCAN_PAGES, ScanError, ScanPageSpec, default_corners,
     _check_size, _local_path, scan_image, validate_corners,
 )

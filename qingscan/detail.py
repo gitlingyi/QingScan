@@ -165,7 +165,7 @@ class ScanDetail(DetailLayer):
             return pil_region(self.full, box)
         if self.worker is not None or not self.loader:
             return None
-        from workspace_core.scanner_ui import _ScanWorker
+        from qingscan.scanner_ui import _ScanWorker
         revision = self.revision
         worker = self.worker = _ScanWorker(self.loader, self)
 

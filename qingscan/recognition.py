@@ -1,4 +1,4 @@
-"""On-device photo and PDF transcription for the QingScan trial."""
+"""On-device transcription of images and PDFs."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -21,10 +21,9 @@ from PySide6.QtWidgets import (
 
 from . import ocr_tiles
 from .widgets import Choice, PaperView, label, button as _button, glyph
-from workspace_core.scanning import ScanError, _local_path
+from qingscan.scanning import ScanError, _local_path
 from qingscan.photos import read_photo
 
-ROOT = Path(__file__).resolve().parents[1]
 MAX_PAGES = 100
 MAX_PREVIEWS = 128 * 1024 * 1024
 SIDE = 2400
@@ -32,30 +31,33 @@ FORMATS = {".png", ".jpg", ".jpeg", ".heic", ".heif", ".pdf"}
 
 
 def load_ocr():
-    """Use the workspace's verified ONNX files without starting its AI pipeline."""
+    """Use only the verified models shipped inside the pinned RapidOCR wheel."""
     import onnxruntime
+    import rapidocr
     from rapidocr import RapidOCR
     from rapidocr.utils.typings import EngineType
 
-    config = ROOT / "ocr-local.yaml"
-    directory = ROOT / "models" / "ocr"
-    manifest = directory / "manifest.json"
+    directory = Path(rapidocr.__file__).resolve().parent / "models"
+    manifest = Path(__file__).with_name("models.json")
     options = {
         "Global.model_root_dir": str(directory),
         "Global.use_det": True, "Global.use_cls": True, "Global.use_rec": True,
         "Global.return_word_box": False, "Global.return_single_char_box": False,
         "Global.text_score": 0.0, "Global.max_side_len": SIDE, "Global.log_level": "critical",
         # Bound CPU use on full-page PDFs. Recognition crops keep the larger resolution.
+        "EngineConfig.onnxruntime.intra_op_num_threads": 2,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        "Rec.rec_batch_num": 1, "Cls.cls_batch_num": 1,
         "Det.limit_side_len": 1536, "Det.limit_type": "max",
         "EngineConfig.onnxruntime.use_cuda": False, "EngineConfig.onnxruntime.use_dml": False,
         "EngineConfig.onnxruntime.use_cann": False, "EngineConfig.onnxruntime.use_coreml": False,
     }
     try:
         records = json.loads(manifest.read_text(encoding="utf-8-sig"))
-        if not config.is_file() or len(records) != 3 or {r["stage"] for r in records} != {"Det", "Cls", "Rec"}:
+        if len(records) != 3 or {r["stage"] for r in records} != {"Det", "Cls", "Rec"}:
             raise ValueError
         for record in records:
-            path = (ROOT / record["file"]).resolve()
+            path = (directory / record["file"]).resolve()
             if (path.parent != directory or path.suffix != ".onnx"
                     or path.stat().st_size != record["bytes"]):
                 raise ValueError
@@ -66,9 +68,9 @@ def load_ocr():
             options[f"{stage}.engine_type"] = EngineType.ONNXRUNTIME
             options[f"{stage}.model_path"] = str(path)
     except (OSError, ValueError, TypeError, KeyError):
-        raise ScanError("本地文字识别模型或配置缺失，或校验未通过。请检查工作台的 OCR 组件。") from None
+        raise ScanError("本地文字识别模型或配置缺失，或校验未通过。请运行 setup.cmd 修复轻扫环境。") from None
     onnxruntime.disable_telemetry_events()
-    return RapidOCR(config_path=str(config), params=options)
+    return RapidOCR(params=options)
 
 
 @dataclass
@@ -176,7 +178,7 @@ class _Reader(QThread):
 
     def _pdf(self, path, label):
         import pymupdf
-        from workspace_core.pdf_merge import _open_snapshot, _read_snapshot, PdfMergeError
+        from qingscan.pdf_merge import _open_snapshot, _read_snapshot, PdfMergeError
 
         try:
             raw, _ = _read_snapshot(path)

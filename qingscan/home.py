@@ -6,8 +6,8 @@ from PySide6.QtWidgets import (
 )
 
 from qingscan.widgets import row, column, label, button, glyph
-from workspace_core.scanning import load_scan_image, scan_image
-from workspace_core.scanner_ui import _display_image
+from qingscan.scanning import load_scan_image, scan_image
+from qingscan.scanner_ui import _display_image
 
 
 class Example(QAbstractButton):

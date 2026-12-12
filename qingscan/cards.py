@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (
 from qingscan.widgets import PaperView, button, column, glyph, label, row, confirm_discard
 from qingscan.photos import PHOTO_FILTER, PHOTO_SUFFIXES, read_photo
 from qingscan.detail import DetailLayer, pil_region
-from workspace_core.scanner_ui import _ScanWorker
-from workspace_core.scanning import (
+from qingscan.scanner_ui import _ScanWorker
+from qingscan.scanning import (
     MAX_FILE_BYTES, ScanError, default_corners, detect_document_corners,
     export_scan, validate_corners,
 )
@@ -368,7 +368,7 @@ class CardDialog(QDialog):
         self.show_side(0)
         self._draw()
         if paths:
-            QTimer.singleShot(0, lambda: self.import_paths(paths))
+            QTimer.singleShot(0, self, lambda: self.import_paths(paths))
 
     def discard(self):
         if self.worker or not confirm_discard(self, "两面照片、裁边和水印设置都会清空。"):

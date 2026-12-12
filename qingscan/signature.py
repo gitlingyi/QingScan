@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageOps
 from PySide6.QtGui import QImage
 
-from workspace_core.scanning import MAX_FILE_BYTES as MAX_BYTES, MAX_PIXELS, MAX_SIDE, _local_path
+from qingscan.scanning import MAX_FILE_BYTES as MAX_BYTES, MAX_PIXELS, MAX_SIDE, _local_path
 from qingscan.photos import read_photo
 
 

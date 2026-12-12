@@ -1,16 +1,11 @@
-"""HEIF reader scoped to the standalone QingScan process.
-
-All scan entry points call the same byte-snapshot reader, including the PDF
-renderer. Keep the workspace's default formats and its installation unchanged.
-"""
+"""Read local JPEG, PNG and single-image HEIF snapshots."""
 from hashlib import sha256
 import io
 from pathlib import Path
-import sys
 import warnings
 
 from PIL import Image
-from workspace_core import scanning
+from qingscan import scanning
 
 HEIF = frozenset({".heic", ".heif"})
 PHOTO_SUFFIXES = HEIF | {".png", ".jpg", ".jpeg"}
@@ -18,10 +13,6 @@ PHOTO_FILTER = "照片 (*.jpg *.jpeg *.png *.heic *.heif)"
 
 
 def _heif_open(stream):
-    # The private Windows runtime is only imported for actual HEIF inputs.
-    directory = str(Path(__file__).resolve().parent / "heif_runtime")
-    if directory not in sys.path:
-        sys.path.insert(0, directory)
     try:
         import pillow_heif
         pillow_heif.options.THUMBNAILS = False
