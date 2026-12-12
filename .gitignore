@@ -1,0 +1,19 @@
+# Keep scans, local runtimes, model weights and private files out by default.
+# Explicitly allow just source code, launchers, documentation and synthetic assets.
+/*
+!/.gitattributes
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/setup.cmd
+!/启动轻扫.cmd
+!/qingscan/
+!/tests/
+/qingscan/*
+/tests/*
+!/qingscan/*.py
+!/qingscan/scan.ico
+!/qingscan/style.qss
+!/qingscan/models.json
+!/qingscan/sample.jpg
+!/tests/test_*.py
