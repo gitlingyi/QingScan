@@ -31,8 +31,6 @@ try:
     from qingscan.detail import ScanDetail
     from qingscan.widgets import Choice, row, column, button, label, PaperView, glyph, confirm_discard
     from qingscan.home import start_page
-    from qingscan.frame_view import FrameView
-    from qingscan.scanning import ScanError
 except (ImportError, OSError):
     ctypes.windll.user32.MessageBoxW(None, "轻扫的运行组件不完整。请关闭窗口，在轻扫目录中运行 setup.cmd 修复环境。", "轻扫无法启动", 0x10)
     raise
@@ -76,7 +74,7 @@ class TrialWindow(PhotoSession):
         self.output_title = label("整批输出", "muted")
         self.output_size = Choice()
         self.output_size.setAccessibleName("全部页面的输出尺寸")
-        self.output_size.setToolTip("勾选左下角「锁定比例」后，取景框与输出比例相同。选 A4 横竖版或锁定首张裁后尺寸。")
+        self.output_size.setToolTip("本批照片统一按所选大小输出。等比缩放并居中补白，不拉伸。")
         self.output_size.addItem("A4 竖版  ·  2480 × 3508", (2480, 3508))
         self.output_size.addItem("A4 横版  ·  3508 × 2480", (3508, 2480))
         self.output_size.addItem("原像素  ·  按各页裁边", None)
@@ -176,8 +174,7 @@ class TrialWindow(PhotoSession):
         try:
             if key == "ocr":
                 from qingscan.recognition import RecognitionDialog
-                if current and (self.current_page.spec.frame is not None
-                                or self.source_image.size != self.source_image.pixels.size):
+                if current and self.source_image.size != self.source_image.pixels.size:
                     dialog = RecognitionDialog(self, scan_spec=self.current_page.spec)
                 else:
                     dialog = RecognitionDialog(self, paths=paths, image=source)
@@ -243,7 +240,7 @@ class TrialWindow(PhotoSession):
         split.setChildrenCollapsible(False)
         split.setHandleWidth(10)
         layout.addWidget(split, 1)
-        self.source_view = FrameView(editable=True)
+        self.source_view = PaperView(editable=True)
         self.source_view.cornersChanged.connect(self._corners_changed)
         self.preview_view = PaperView()
         self.source_detail = ScanDetail(self.source_view)
@@ -310,13 +307,10 @@ class TrialWindow(PhotoSession):
                 self.inset_combo.setCurrentIndex(2)
                 self.inset_combo.currentIndexChanged.connect(self.change_inset)
                 tail.addWidget(self.inset_combo)
+                self.corners_tip = label("拖动圆点调四角", "muted")
+                self.corners_tip.setToolTip("按住 1 至 4 号圆点移动。手调后再更改自动内收比例，本页四角会保持原位。")
+                tail.addWidget(self.corners_tip)
                 tail.addStretch()
-                self.lock_ratio = QCheckBox("锁定比例")
-                self.lock_ratio.setToolTip("本批使用同一比例。拖角等比缩放，拖框内移动。只保留框内画面，不拉伸、不补白。")
-                self.lock_ratio.setAccessibleName("锁定整批取景框的宽高比")
-                self.lock_ratio.setCursor(Qt.CursorShape.PointingHandCursor)
-                self.lock_ratio.toggled.connect(self.toggle_lock)
-                tail.addWidget(self.lock_ratio)
             else:
                 self.auto_check = QCheckBox("自动预览")
                 self.auto_check.setChecked(True)
@@ -342,8 +336,6 @@ class TrialWindow(PhotoSession):
         active = bool(self.pages)
         if not active:
             self._home = True
-            if self.locked_target:
-                self._reset_lock()
         editor = active and not self._home
         self.stack.setCurrentIndex(int(editor))
         for widget in (self.open_button, self.home_btn, self.output_title, self.output_size):
@@ -352,8 +344,6 @@ class TrialWindow(PhotoSession):
         self.close_button.setVisible(active)
         self.output_size.setEnabled(not self.busy)
         self.inset_combo.setEnabled(not self.busy)
-        self.lock_ratio.setEnabled(not self.busy and active)
-        self.reset_button.setToolTip("恢复可容纳的最大取景框" if self.locked_target else "将四角恢复到整张图")
         self.home_btn.setEnabled(not self.busy)
         self.lock.setVisible(not editor)
         self.local.setVisible(not editor)
@@ -456,19 +446,9 @@ class TrialWindow(PhotoSession):
                 item.setIcon(self._thumbs[id(page)])
 
     def _validate_active_corners(self):
-        frame = self.current_page.spec.frame if self.current_page else None
-        if frame:
-            try:
-                frame.check(self.source_view.image_size)
-                self._corners_valid = True
-                self.corner_label.setText("拖动角点等比缩放，拖动框内移动。只导出亮区。")
-            except ScanError as exc:
-                self._corners_valid = False
-                self.corner_label.setText(str(exc))
-            self.source_view.set_valid(self._corners_valid)
-            return
         super()._validate_active_corners()
         manual = self.current_page and self.current_page.corner_source == "manual"
+        self.corners_tip.setText("本页已手调" if manual else "拖动圆点调四角")
         if self._corners_valid and self.current_page:
             msg = ("仍可拖动圆点。更改自动内收比例不会移动本页四角。" if manual
                    else self.current_page.corner_message)
@@ -485,7 +465,7 @@ class TrialWindow(PhotoSession):
         self.preview_detail.detach()
         super()._invalidate(*args)
         self.preview_view.clear_image()
-        self.status_label.setText("请核对框内的文字、签名和印章。" if self.locked_target else "已调整本页，请核对更新后的预览。")
+        self.status_label.setText("已调整本页，请核对更新后的预览。")
         self._schedule()
 
     def _schedule(self):
@@ -585,7 +565,7 @@ class TrialWindow(PhotoSession):
             "处理文档\n把文件拖到首页的工具上，或点击工具再选文件。直接拖入 PDF 会打开「整理 PDF」。"
             "扫描后还可直接提取本页文字或添加标注。\n\n"
             "保存副本\nCtrl+O 添加照片，Ctrl+Enter 预览，Ctrl+S 单页导出。"
-            "勾选「锁定比例」，拖角缩放取景框、拖框内移动，框外暗区不会导出。选 A4 固定比例或原像素，后者以锁定时的首张裁后尺寸为准。取消锁定可重新用自由四角拉正。\n\n"
+            "默认按 A4 竖版等比补白，所有页像素一致。也可切换横版或原像素。多页请逐页预览后合并。\n\n"
             "点击「首页」保留当前扫描。「放弃编辑」清空本批，原件和已导出的文件不会被改写。")
 
     def _highlight(self, tile=None):

@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 
 from qingscan.scanner_ui import ScannerDialog, _PageOperationError, _ScanPageState, _display_image
 from qingscan.scanning import (
-    MAX_FILE_BYTES, MAX_SCAN_PAGES, CropFrame, ScanError, ScanPageSpec, default_corners,
+    MAX_FILE_BYTES, MAX_SCAN_PAGES, ScanError, ScanPageSpec, default_corners,
     _check_size, _local_path, scan_image, validate_corners,
 )
 from qingscan.photos import read_photo, load_scan_page
@@ -79,9 +79,6 @@ class WorkingImage:
             raise
 
     def preview(self, spec):
-        if spec.frame:
-            return scan_image(self.pixels, spec.corners, mode=spec.mode, strength=spec.strength,
-                              frame=spec.frame, preview_source=self.size)
         dimensions(spec.corners)
         points = spec.corners
         if self.pixels.size != self.size:
@@ -102,8 +99,8 @@ class WorkingImage:
         return scan_image(self.pixels, points, mode=spec.mode, strength=spec.strength)
 
 
-def compose_display(result, size, spec):
-    if spec.frame or not size:
+def compose_display(result, size):
+    if not size:
         return _display_image(result)
     scale = min(1., 2000/max(size))
     with fit_page(result, tuple(round(n*scale) for n in size)) as fitted:
@@ -127,100 +124,9 @@ class PhotoSession(ScannerDialog):
                                           loader=lambda: render_output(spec, sheet))
         self._set_preview_label()
 
-    locked_target = None
-    first_target = None
-
     @property
     def sheet_size(self):
-        return self.locked_target or self.output_size.currentData()
-
-    @staticmethod
-    def _initial_frame(spec, target):
-        """Initialise from the detected paper. Keep the free corners untouched."""
-        width, height = source_size(spec)
-        try:
-            validate_corners(spec.corners, (width, height))
-            xs, ys = zip(*spec.corners)
-            bounds = (min(xs), min(ys), max(xs)+1, max(ys)+1)
-        except ScanError:
-            bounds = (0, 0, width, height)
-        return CropFrame.fit(bounds, target)
-
-    def _frame_for(self, page, target):
-        """Reframe from the last manual selection, never a previously squeezed fit."""
-        anchor = page.saved_frame
-        if anchor is None:
-            return self._initial_frame(page.spec, target)
-        if anchor.target == target:
-            return anchor
-        width, height = source_size(page.spec)
-        x0, y0, x1, y1 = anchor.box
-        ratio = target[0] / target[1]
-        h = min(math.sqrt((x1-x0) * (y1-y0) / ratio), height, width / ratio)
-        w = min(width, h * ratio)
-        x = min(width-w, max(0., (x0+x1-w)/2))
-        y = min(height-h, max(0., (y0+y1-h)/2))
-        return CropFrame((x, y, min(width, x+w), min(height, y+h)), target, manual=True)
-
-    def _apply_lock(self):
-        """Freeze one size for the batch. Panning and resizing affect only the crop."""
-        target = None
-        if self.lock_ratio.isChecked() and self.pages:
-            if self.first_target is None:
-                spec = self.pages[0].spec
-                try:
-                    validate_corners(spec.corners, source_size(spec))
-                    self.first_target = dimensions(spec.corners)
-                except ScanError:
-                    self.first_target = source_size(spec)
-            target = self.output_size.currentData() or self.first_target
-        else:
-            self.first_target = None
-        self.locked_target = target
-        first = self.first_target
-        self.output_size.setItemText(2, f"首张  ·  {first[0]} × {first[1]}" if first else "原像素  ·  按各页裁边")
-        for page in self.pages:
-            frame = self._frame_for(page, target) if target else None
-            if page.spec.frame != frame:
-                page.spec = replace(page.spec, frame=frame)
-                page.previewed_spec = None
-        if self.current_page and self.source_image:
-            self._show_box(self.current_page)
-        self._update_page_list()
-        self._refresh()
-
-    def toggle_lock(self):
-        if self.busy or not self.pages:
-            return
-        self._apply_lock()
-        self.status_label.setText("整批已锁定同一比例。拖角缩放取景框，拖框内移动，暗色区域不会导出。"
-                                  if self.locked_target else "已恢复自由四角，可分别拖动角点拉正纸张。")
-        self.reveal.hide()
-
-    def _corners_changed(self, points):
-        if self._restoring or self.busy or not self.current_page:
-            return
-        page = self.current_page
-        if not page.spec.frame:
-            page.saved_frame = None
-            return super()._corners_changed(points)
-        frame = CropFrame((*points[0], *points[2]), self.locked_target, manual=True)
-        if frame == page.spec.frame:
-            return
-        page.spec = replace(page.spec, frame=frame)
-        page.saved_frame = frame
-        self._validate_active_corners()
-        self._invalidate()
-
-    def reset_corners(self):
-        if self.busy or self.source_image is None:
-            return
-        if not self.locked_target:
-            return super().reset_corners()
-        frame = CropFrame.fit((0, 0, *self.source_image.size), self.locked_target, manual=True)
-        self.current_page.saved_frame = frame
-        self.current_page.spec = replace(self.current_page.spec, frame=frame)
-        self._show_box(self.current_page)
+        return self.output_size.currentData()
 
     def _auto_box(self, page, raw, rate):
         page.raw_box = raw
@@ -228,10 +134,6 @@ class PhotoSession(ScannerDialog):
         original, message = raw
         new_box = inset(original, source_size(page.spec), rate)
         page.spec = replace(page.spec, corners=new_box)
-        page.saved_frame = None
-        if page.spec.frame:
-            frame = self._initial_frame(page.spec, page.spec.frame.target)
-            page.spec = replace(page.spec, frame=frame)
         if rate and new_box != original:
             page.corner_message = (f"仅可见边内收 {rate:.1%}，请手动核对缺失的纸边。"
                                    if "部分" in message else f"纸边已内收 {rate:.1%}。可拖动圆点微调四角。")
@@ -241,9 +143,7 @@ class PhotoSession(ScannerDialog):
     def _show_box(self, page):
         self._restoring = True
         try:
-            frame = page.spec.frame
-            self.source_view.set_aspect(frame.ratio if frame else None)
-            self.source_view.set_corners(frame.points if frame else page.spec.corners)
+            self.source_view.set_corners(page.spec.corners)
         finally:
             self._restoring = False
         self._validate_active_corners()
@@ -256,7 +156,7 @@ class PhotoSession(ScannerDialog):
         updated = 0
         active_changed = False
         for page in self.pages:
-            if page.corner_source != "automatic" or page.error or (page.spec.frame and page.spec.frame.manual):
+            if page.corner_source != "automatic" or page.error:
                 continue
             old = page.spec
             self._auto_box(page, page.raw_box, rate)
@@ -282,12 +182,6 @@ class PhotoSession(ScannerDialog):
             return tuple((height - 1 - y, x) for x, y in points[-1:] + points[:-1])
 
         page.spec = replace(spec, rotation=(spec.rotation + 1) % 4, corners=turn(spec.corners))
-        if page.saved_frame:
-            x0, y0, x1, y1 = page.saved_frame.box
-            page.saved_frame = CropFrame((height-y1, x0, height-y0, x1),
-                                         page.saved_frame.target[::-1], manual=True)
-        if spec.frame:
-            page.spec = replace(page.spec, frame=self._frame_for(page, self.locked_target))
         if page.corner_source == "automatic":
             raw, message = page.raw_box
             page.raw_box = turn(raw), message
@@ -313,14 +207,6 @@ class PhotoSession(ScannerDialog):
 
         self._start_job(operation, done, "正在重新查找纸边…", busy_button=self.auto_corners_button,
                         busy_text="找边中…")
-
-    def _reset_lock(self):
-        self.first_target = self.locked_target = None
-        self.lock_ratio.blockSignals(True)
-        self.lock_ratio.setChecked(False)
-        self.lock_ratio.blockSignals(False)
-        self.output_size.setItemText(2, "原像素  ·  按各页裁边")
-        self.source_view.set_aspect(None)
 
     def load_paths(self, paths, append=False):
         if self.busy or not paths:
@@ -352,11 +238,6 @@ class PhotoSession(ScannerDialog):
             if not append:
                 self.pages = []
             self.pages.extend(items)
-            if not append:
-                self._reset_lock()
-            elif self.locked_target:
-                for page in items:
-                    page.spec = replace(page.spec, frame=self._initial_frame(page.spec, self.locked_target))
             self.last_export = None
             self.activate_page(count, busy_button=self.open_button, busy_text="添加中…")
         self._start_job(inspect, loaded, "正在添加照片…", busy_button=self.open_button, busy_text="添加中…")
@@ -384,7 +265,7 @@ class PhotoSession(ScannerDialog):
                 display = _display_image(source.pixels)
                 if ready:
                     result = source.preview(spec)
-                return source, display, result, compose_display(result, size, spec) if result else None
+                return source, display, result, compose_display(result, size) if result else None
             except Exception as exc:
                 for item in (source, result):
                     if item is not None:
@@ -408,12 +289,6 @@ class PhotoSession(ScannerDialog):
                         busy_button=busy_button, busy_text=busy_text)
 
     def _set_preview_label(self):
-        frame = self.current_page.spec.frame
-        if frame:
-            l, t, r, b = frame.box
-            w, h = frame.target
-            self.preview_label.setText(f"整批输出 {w} × {h} 像素  ·  等比缩放 {w / (r-l):.1%}")
-            return
         native = dimensions(self.current_page.spec.corners)
         w, h = self.sheet_size or native
         info = "统一尺寸 · 等比补白" if self.sheet_size else "原像素"
@@ -424,14 +299,11 @@ class PhotoSession(ScannerDialog):
     def change_size(self):
         if self.busy or not self.pages:
             return
-        if self.lock_ratio.isChecked():
-            self.toggle_lock()
-            return
         if self.export_button.isEnabled():
-            display = compose_display(self.result_image, self.sheet_size, self.current_page.spec)
+            display = compose_display(self.result_image, self.sheet_size)
             self._display_result(display)
         self.status_label.setText("本批所有页面使用相同尺寸，内容等比缩放，空白处补白。"
-                                  if self.sheet_size else "按各页裁边尺寸输出。勾选「锁定比例」可用首张尺寸统一整批。")
+                                  if self.sheet_size else "每页按拉正后的像素大小导出，页面尺寸可能不同。")
         self.reveal.hide()
 
     @staticmethod
@@ -458,7 +330,7 @@ class PhotoSession(ScannerDialog):
                 raise _PageOperationError([(index, str(exc))]) from None
             result = photo.preview(spec)
             try:
-                return result, compose_display(result, size, spec)
+                return result, compose_display(result, size)
             except Exception:
                 result.close()
                 raise
