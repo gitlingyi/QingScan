@@ -28,6 +28,7 @@ try:
     )
     from qingscan.photos import PHOTO_FILTER, PHOTO_SUFFIXES
     from qingscan.session import PhotoSession
+    from qingscan.output import UNIFORM_WIDTH, WIDTH_PX
     from qingscan.detail import ScanDetail
     from qingscan.widgets import Choice, row, column, button, label, PaperView, glyph, confirm_discard
     from qingscan.home import start_page
@@ -74,7 +75,8 @@ class TrialWindow(PhotoSession):
         self.output_title = label("整批输出", "muted")
         self.output_size = Choice()
         self.output_size.setAccessibleName("全部页面的输出尺寸")
-        self.output_size.setToolTip("本批照片统一按所选大小输出。等比缩放并居中补白，不拉伸。")
+        self.output_size.setToolTip("统一宽度会按每页裁后比例计算高度，不加白边。需要固定纸张尺寸时可选 A4。")
+        self.output_size.addItem(f"统一宽度  ·  {WIDTH_PX} 像素", UNIFORM_WIDTH)
         self.output_size.addItem("A4 竖版  ·  2480 × 3508", (2480, 3508))
         self.output_size.addItem("A4 横版  ·  3508 × 2480", (3508, 2480))
         self.output_size.addItem("原像素  ·  按各页裁边", None)
@@ -153,7 +155,7 @@ class TrialWindow(PhotoSession):
         # Editing uses full output pixels. A fast on-screen preview must never
         # become the source of a flattened or redacted document.
         from qingscan.output import render_output
-        spec, size = self.current_page.spec, self.sheet_size
+        spec, size = self.current_page.spec, self.output_mode
 
         def loaded(full):
             self.status_label.setText("已准备标注页。导出标注副本不会修改当前扫描页。")
@@ -378,7 +380,7 @@ class TrialWindow(PhotoSession):
             if not self.busy:
                 self.open_button.setText("换成我的照片" if self.is_sample else "＋  添加照片")
                 if self.is_sample:
-                    self.file_label.setText("示例  ·  样书交接单")
+                    self._show_page_title()
                     self.file_label.setToolTip('合成示例')
                 elif self.current_page:
                     f = self.current_page.spec.source_path
@@ -411,6 +413,9 @@ class TrialWindow(PhotoSession):
     def _show_page_title(self):
         if not self.current_page:
             return
+        if self.is_sample:
+            self.file_label.setText("示例  ·  样书交接单" if self.width() >= 980 else "示例")
+            return
         title = f"第 {self.current_index+1} / {len(self.pages)} 页"
         if self.width() >= 1024:
             name = self.file_label.fontMetrics().elidedText(self.current_page.spec.source_path.name,
@@ -420,7 +425,7 @@ class TrialWindow(PhotoSession):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if getattr(self, "pages", None) and not self.is_sample and not self.busy:
+        if getattr(self, "pages", None) and not self.busy:
             self._show_page_title()
 
     def _next_page(self):
@@ -565,7 +570,8 @@ class TrialWindow(PhotoSession):
             "处理文档\n把文件拖到首页的工具上，或点击工具再选文件。直接拖入 PDF 会打开「整理 PDF」。"
             "扫描后还可直接提取本页文字或添加标注。\n\n"
             "保存副本\nCtrl+O 添加照片，Ctrl+Enter 预览，Ctrl+S 单页导出。"
-            "默认按 A4 竖版等比补白，所有页像素一致。也可切换横版或原像素。多页请逐页预览后合并。\n\n"
+            f"默认统一为 {WIDTH_PX} 像素宽，高度按裁后比例计算，不补白、不二次裁切。"
+            "A4 横竖版会补白。原像素保留各页裁后尺寸。多页请逐页预览后合并。\n\n"
             "点击「首页」保留当前扫描。「放弃编辑」清空本批，原件和已导出的文件不会被改写。")
 
     def _highlight(self, tile=None):

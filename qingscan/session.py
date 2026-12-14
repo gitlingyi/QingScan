@@ -15,7 +15,7 @@ from qingscan.scanning import (
     _check_size, _local_path, scan_image, validate_corners,
 )
 from qingscan.photos import read_photo, load_scan_page
-from qingscan.output import export_page, export_pages, fit_page, render_output
+from qingscan.output import UNIFORM_WIDTH, WIDTH_PX, export_page, export_pages, fit_page, render_output, width_size
 
 
 def dimensions(corners):
@@ -100,7 +100,9 @@ class WorkingImage:
 
 
 def compose_display(result, size):
-    if not size:
+    # Width-only output covers the whole crop. Its scene is scaled to the
+    # actual output pixels in _display_result, never fitted to an A4 sheet.
+    if not size or size == UNIFORM_WIDTH:
         return _display_image(result)
     scale = min(1., 2000/max(size))
     with fit_page(result, tuple(round(n*scale) for n in size)) as fitted:
@@ -115,18 +117,45 @@ class PhotoSession(ScannerDialog):
 
     def _display_result(self, display):
         """Keep the same pixel coordinates when switching from preview to detail."""
-        spec, sheet = self.current_page.spec, self.sheet_size
-        native = sheet or dimensions(spec.corners)
+        spec, mode = self.current_page.spec, self.output_mode
         self.preview_detail.detach()
-        self.preview_view.set_image(display, native)
-        pixels = self.result_image if not sheet and self.result_image.size == native else None
-        self.preview_detail.connect_photo(native, display.width(), pixels=pixels,
-                                          loader=lambda: render_output(spec, sheet))
+        try:
+            actual = self.sheet_size or dimensions(spec.corners)
+        except ScanError as exc:
+            self.preview_view.clear_image()
+            self.preview_label.setText(str(exc))
+            return
+        self.preview_view.set_image(display, actual)
+        pixels = self.result_image if mode is None and self.result_image.size == actual else None
+        self.preview_detail.connect_photo(actual, display.width(), pixels=pixels,
+                                          loader=lambda: render_output(spec, mode))
         self._set_preview_label()
 
     @property
-    def sheet_size(self):
+    def output_mode(self):
         return self.output_size.currentData()
+
+    @property
+    def sheet_size(self):
+        """Current preview geometry only. Never reuse it for the rest of a batch."""
+        if self.output_mode == UNIFORM_WIDTH:
+            return width_size(dimensions(self.current_page.spec.corners)) if self.current_page else None
+        return self.output_mode
+
+    def _refresh(self):
+        super()._refresh()
+        if self.busy or self.output_mode != UNIFORM_WIDTH:
+            return
+        for i, page in enumerate(self.pages):
+            if not page.previewed:
+                continue
+            try:
+                width_size(dimensions(page.spec.corners))
+            except ScanError as exc:
+                self.batch_export_button.setEnabled(False)
+                if page is self.current_page:
+                    self.export_button.setEnabled(False)
+                self.status_label.setText(f"第 {i+1} 页  ·  {exc}")
 
     def _auto_box(self, page, raw, rate):
         page.raw_box = raw
@@ -251,7 +280,7 @@ class PhotoSession(ScannerDialog):
         self._corners_valid = False
         self.current_index = index
         page = self.pages[index]
-        spec, ready, size = page.spec, page.previewed, self.sheet_size
+        spec, ready, size = page.spec, page.previewed, self.output_mode
         self.source_path = spec.source_path
         self._update_page_list()
         self.file_label.setText(self.source_path.name)
@@ -291,20 +320,28 @@ class PhotoSession(ScannerDialog):
     def _set_preview_label(self):
         native = dimensions(self.current_page.spec.corners)
         w, h = self.sheet_size or native
-        info = "统一尺寸 · 等比补白" if self.sheet_size else "原像素"
+        if self.output_mode == UNIFORM_WIDTH:
+            info = "等比缩放 · 不补白"
+        else:
+            info = "A4 · 等比补白" if self.sheet_size else "原像素"
         if self.result_image.size != native:
-            info = "大图快速预览 · 导出时按原图处理"
+            info += " · 大图预览"
         self.preview_label.setText(f"输出 {w} × {h} 像素  ·  {info}")
 
     def change_size(self):
         if self.busy or not self.pages:
             return
-        if self.export_button.isEnabled():
-            display = compose_display(self.result_image, self.sheet_size)
-            self._display_result(display)
-        self.status_label.setText("本批所有页面使用相同尺寸，内容等比缩放，空白处补白。"
-                                  if self.sheet_size else "每页按拉正后的像素大小导出，页面尺寸可能不同。")
+        if self.output_mode == UNIFORM_WIDTH:
+            note = f"每页宽 {WIDTH_PX} 像素，高度随裁后比例变化。保留整个选区，不额外补白。"
+        elif self.output_mode is None:
+            note = "每页按裁后像素导出，页面尺寸可能不同。"
+        else:
+            note = "整批输出 A4，等比缩放后居中补白。"
+        self.status_label.setText(note)
         self.reveal.hide()
+        if self.current_page and self.current_page.previewed and self.result_image is not None:
+            self._display_result(compose_display(self.result_image, self.output_mode))
+        self._refresh()
 
     @staticmethod
     def _check_source(spec):
@@ -319,7 +356,7 @@ class PhotoSession(ScannerDialog):
         if self.busy or self.source_image is None or not self._corners_valid:
             return
         page, index = self.current_page, self.current_index
-        photo, spec, size = self.source_image, page.spec, self.sheet_size
+        photo, spec, size = self.source_image, page.spec, self.output_mode
         self._result_revision = None
         self.preview_label.setText("正在生成扫描预览…")
 
@@ -365,7 +402,7 @@ class PhotoSession(ScannerDialog):
 
     def _save_pages(self, indices, destination, batch):
         selected = [(i, self.pages[i].spec) for i in indices]
-        size = self.sheet_size
+        size = self.output_mode
 
         def verify():
             errors = []

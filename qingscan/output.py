@@ -1,4 +1,4 @@
-"""Render full-resolution scans onto optional fixed-size, white PDF/image pages."""
+"""Export rectified photos at a common width, fixed paper size or native size."""
 from __future__ import annotations
 
 import io
@@ -12,8 +12,23 @@ from qingscan.photos import render_scan_page
 from qingscan.scanning import ScanError, ScanPageSpec
 
 
-def fit_page(image: Image.Image, size: tuple[int, int] | None) -> Image.Image:
-    """Return an independent image. Keep the entire scan and centre any margins."""
+UNIFORM_WIDTH = "uniform_width"
+WIDTH_PX = 2480
+
+
+def width_size(native: tuple[int, int]) -> tuple[int, int]:
+    """Use the entire rectified page. Round the proportional height just once."""
+    w, h = scan._check_size(native)
+    height = (h * WIDTH_PX + w // 2) // w
+    if not 2 <= height <= scan.MAX_SIDE:
+        raise ScanError(f"等比缩放后高度为 {height} 像素，超出范围。请改选原像素或调整裁边。")
+    return scan._check_size((WIDTH_PX, height))
+
+
+def fit_page(image: Image.Image, size: tuple[int, int] | str | None) -> Image.Image:
+    """Only the fixed paper presets can add white margins."""
+    if size == UNIFORM_WIDTH:
+        return image.resize(width_size(image.size), Image.Resampling.LANCZOS)
     if size is None:
         return image.copy()
     width, height = scan._check_size(size)
@@ -43,7 +58,7 @@ def render_output(spec, size):
 
 def export_page(spec: ScanPageSpec, destination, size=None) -> Path:
     """Save one PNG, JPEG or image-only PDF using the scanner's exclusive writer."""
-    if size is not None:
+    if size is not None and size != UNIFORM_WIDTH:
         size = scan._check_size(size)
     try:
         with render_output(spec, size) as page:
@@ -63,8 +78,8 @@ def _encoded_page(spec, size):
 
 
 def export_pages(specs: list[ScanPageSpec], destination, size=None, progress=None) -> Path:
-    """Build a fixed-size or native-pixel PDF one verified image at a time."""
-    if size is not None:
+    """Resolve each PDF page independently from its actual rendered image."""
+    if size is not None and size != UNIFORM_WIDTH:
         size = scan._check_size(size)
     if not isinstance(specs, list) or not 1 <= len(specs) <= scan.MAX_SCAN_PAGES:
         raise ScanError(f"每份 PDF 需包含 1 至 {scan.MAX_SCAN_PAGES} 页。")
@@ -98,7 +113,9 @@ def export_pages(specs: list[ScanPageSpec], destination, size=None, progress=Non
                         raise ScanError("本批扫描图片合计超过 256 MiB，请拆分为较小批次后导出。")
                     page = document.new_page(width=pixels[0] * 72 / scan.PDF_DPI,
                                              height=pixels[1] * 72 / scan.PDF_DPI)
-                    page.insert_image(page.rect, stream=data)
+                    # The page has the exact same aspect as its image. Fill the
+                    # complete box even when PDF point coordinates round slightly.
+                    page.insert_image(page.rect, stream=data, keep_proportion=False)
                     del data
                 if progress is not None:
                     progress(f"正在保存 {len(ordered)} 页 PDF…")
