@@ -13,12 +13,19 @@ from qingscan.photos import render_scan_page
 from qingscan.scanning import ScanError, ScanPageSpec
 
 
-PDF_NATIVE = "pdf_native"
-PDF_COMPACT = "pdf_compact"
-PDF_MODES = (PDF_NATIVE, PDF_COMPACT)
+EQUAL_WIDTH = "equal_width"
+A4_PORTRAIT = (2480, 3508)
+A4_LANDSCAPE = (3508, 2480)
 PDF_WIDTH_MM = 210
-UNIFORM_WIDTH = "uniform_width"
-WIDTH_PX = 2480
+LOSSLESS = "lossless"
+COMPACT = "compact"
+
+
+def _validate_options(size, quality):
+    if size not in (EQUAL_WIDTH, A4_PORTRAIT, A4_LANDSCAPE):
+        raise ScanError("请选择统一宽度、A4 竖版或 A4 横版。")
+    if quality not in (LOSSLESS, COMPACT):
+        raise ScanError("请选择高清无损或精简压缩。")
 
 
 def pdf_points(pixels, width_mm=None) -> tuple[float, float]:
@@ -29,25 +36,12 @@ def pdf_points(pixels, width_mm=None) -> tuple[float, float]:
     width = width_mm * 72 / 25.4
     height = width * h / w
     if not (1 <= width <= 14400 and 1 <= height <= 14400):
-        raise ScanError("按 210 毫米等宽排版后页高超限，请改用原像素 300 dpi 或分段扫描。")
+        raise ScanError("按 210 毫米等宽排版后页高超限，请改选 A4 或分段扫描。")
     return width, height
 
 
-def width_size(native: tuple[int, int]) -> tuple[int, int]:
-    """Use the entire rectified page. Round the proportional height just once."""
-    w, h = scan._check_size(native)
-    height = (h * WIDTH_PX + w // 2) // w
-    if not 2 <= height <= scan.MAX_SIDE:
-        raise ScanError(f"等比缩放后高度为 {height} 像素，超出范围。请改选原像素或调整裁边。")
-    return scan._check_size((WIDTH_PX, height))
-
-
-def fit_page(image: Image.Image, size: tuple[int, int] | str | None) -> Image.Image:
-    """Only the fixed paper presets can add white margins."""
-    if size == UNIFORM_WIDTH:
-        return image.resize(width_size(image.size), Image.Resampling.LANCZOS)
-    if size is None or size in PDF_MODES:
-        return image.copy()
+def fit_page(image: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Fit an A4 sheet or its preview, preserving aspect ratio and centring margins."""
     width, height = scan._check_size(size)
     if image.mode != "RGB":
         with scan._fresh_rgb(image) as rgb:
@@ -67,18 +61,17 @@ def fit_page(image: Image.Image, size: tuple[int, int] | str | None) -> Image.Im
 def render_output(spec, size):
     # Never resample the screen preview. render_scan_page checks the original's
     # digest and orientation, then applies the saved corners and enhancement.
-    if size is None or size in PDF_MODES:
+    if size == EQUAL_WIDTH:
         return render_scan_page(spec)
     with render_scan_page(spec) as original:
         return fit_page(original, size)
 
 
-def export_page(spec: ScanPageSpec, destination, size=PDF_NATIVE) -> Path:
-    """Save one PNG, JPEG or image-only PDF using the scanner's exclusive writer."""
-    if size in PDF_MODES and scan._local_path(destination).suffix.lower() == ".pdf":
-        return export_pages([spec], destination, size)
-    if size is not None and size not in (*PDF_MODES, UNIFORM_WIDTH):
-        size = scan._check_size(size)
+def export_page(spec: ScanPageSpec, destination, size=EQUAL_WIDTH, *, quality=LOSSLESS) -> Path:
+    """Single and merged PDFs use the same encoder. PNG/JPEG use their own format."""
+    _validate_options(size, quality)
+    if scan._local_path(destination).suffix.lower() == ".pdf":
+        return export_pages([spec], destination, size, quality=quality)
     try:
         with render_output(spec, size) as page:
             return scan.export_scan(page, destination, source_path=spec.source_path)
@@ -86,26 +79,17 @@ def export_page(spec: ScanPageSpec, destination, size=PDF_NATIVE) -> Path:
         raise ScanError("导出时内存不足，请减小输出尺寸后再试。") from None
 
 
-def _encoded_page(spec, size):
-    with render_output(spec, size) as page, io.BytesIO() as buf:
-        if spec.mode == "bw":
-            with page.convert("L") as grayscale:
-                grayscale.save(buf, format="PNG")
-        else:
-            page.save(buf, format="JPEG", quality=95, subsampling=0)
-        return buf.getvalue(), page.size
-
-
-def _physical_image(spec, compact):
-    """Encode without resizing. Grayscale needs one channel, binary just one bit."""
-    with render_scan_page(spec) as page, ExitStack() as stack:
-        if spec.mode == "bw":
+def _encode_pdf_image(spec, size, quality):
+    """Finish layout before selecting the PDF image codec."""
+    with render_output(spec, size) as page, ExitStack() as stack:
+        if spec.mode == "bw" and size == EQUAL_WIDTH:
             image = stack.enter_context(page.convert("1", dither=Image.Dither.NONE))
-        elif spec.mode == "gray":
+        elif spec.mode in ("gray", "bw"):
+            # A4 resizing can introduce antialiased edges on a binary source.
             image = stack.enter_context(page.convert("L"))
         else:
             image = page
-        if compact and image.mode != "1":
+        if quality == COMPACT and spec.mode != "bw":
             with io.BytesIO() as buf:
                 image.save(buf, "JPEG", quality=95, subsampling=0, optimize=True)
                 return buf.getvalue(), image.size, image.mode, "DCTDecode"
@@ -120,9 +104,9 @@ def _physical_image(spec, compact):
         return data, image.size, image.mode, "FlateDecode"
 
 
-def _place_physical(document, data, pixels, mode, codec):
-    """Attach one raster directly to a matching, edge-to-edge PDF MediaBox."""
-    width, height = pdf_points(pixels, PDF_WIDTH_MM)
+def _place_pdf_image(document, data, pixels, mode, codec, size):
+    """Place the entire raster edge to edge, with a common width or A4 at 300 dpi."""
+    width, height = pdf_points(pixels, PDF_WIDTH_MM if size == EQUAL_WIDTH else None)
     page = document.new_page(width=width, height=height)
     colors = 3 if mode == "RGB" else 1
     space = "DeviceRGB" if colors == 3 else "DeviceGray"
@@ -146,10 +130,10 @@ def _place_physical(document, data, pixels, mode, codec):
     page.set_contents(draw)
 
 
-def export_pages(specs: list[ScanPageSpec], destination, size=PDF_NATIVE, progress=None) -> Path:
-    """Resolve each PDF page independently from its actual rendered image."""
-    if size is not None and size not in (*PDF_MODES, UNIFORM_WIDTH):
-        size = scan._check_size(size)
+def export_pages(specs: list[ScanPageSpec], destination, size=EQUAL_WIDTH, progress=None, *,
+                 quality=LOSSLESS) -> Path:
+    """Use one layout and quality selection throughout a batch."""
+    _validate_options(size, quality)
     if not isinstance(specs, list) or not 1 <= len(specs) <= scan.MAX_SCAN_PAGES:
         raise ScanError(f"每份 PDF 需包含 1 至 {scan.MAX_SCAN_PAGES} 页。")
     if progress is not None and not callable(progress):
@@ -176,21 +160,13 @@ def export_pages(specs: list[ScanPageSpec], destination, size=PDF_NATIVE, progre
                 for index, spec in enumerate(ordered, 1):
                     if progress is not None:
                         progress(f"正在生成第 {index}/{len(ordered)} 页扫描件…")
-                    if size in PDF_MODES:
-                        data, pixels, mode, codec = _physical_image(spec, size == PDF_COMPACT)
-                    else:
-                        data, pixels = _encoded_page(spec, size)
+                    data, pixels, mode, codec = _encode_pdf_image(spec, size, quality)
                     total += len(data)
                     if total > scan.MAX_SCAN_PDF_IMAGE_BYTES:
-                        if size == PDF_NATIVE:
-                            raise ScanError("无损图片合计超过 256 MiB，请改用等宽精简版或分批导出。")
+                        if quality == LOSSLESS:
+                            raise ScanError("无损图片合计超过 256 MiB，请选择「精简压缩」或分批导出。")
                         raise ScanError("本批扫描图片合计超过 256 MiB，请拆分为较小批次后导出。")
-                    if size in PDF_MODES:
-                        _place_physical(document, data, pixels, mode, codec)
-                    else:
-                        w, h = pdf_points(pixels)
-                        page = document.new_page(width=w, height=h)
-                        page.insert_image(page.rect, stream=data, keep_proportion=False)
+                    _place_pdf_image(document, data, pixels, mode, codec, size)
                     del data
                 if progress is not None:
                     progress(f"正在保存 {len(ordered)} 页 PDF…")

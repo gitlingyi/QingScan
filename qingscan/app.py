@@ -28,7 +28,7 @@ try:
     )
     from qingscan.photos import PHOTO_FILTER, PHOTO_SUFFIXES
     from qingscan.session import PhotoSession
-    from qingscan.output import PDF_NATIVE, PDF_COMPACT, PDF_WIDTH_MM, PDF_MODES, UNIFORM_WIDTH, WIDTH_PX
+    from qingscan.output import A4_LANDSCAPE, A4_PORTRAIT, COMPACT, EQUAL_WIDTH, LOSSLESS, PDF_WIDTH_MM
     from qingscan.detail import ScanDetail
     from qingscan.widgets import Choice, row, column, button, label, PaperView, glyph, confirm_discard
     from qingscan.home import start_page
@@ -53,8 +53,8 @@ class TrialWindow(PhotoSession):
         self._drag_target = None
         outer = column(self, 0)
         header = QFrame(objectName="bar")
-        top = row(header, 12)
-        top.setContentsMargins(22, 12, 22, 12)
+        top = row(header, 8)
+        top.setContentsMargins(16, 12, 16, 12)
         badge = label("")
         badge.setPixmap(self.windowIcon().pixmap(34, 34))
         top.addWidget(badge)
@@ -72,28 +72,34 @@ class TrialWindow(PhotoSession):
         top.addWidget(self.file_label, 1)
         self.open_button = button("＋  添加照片", self._choose_photo, "accent", "添加本机照片  Ctrl+O")
         self.close_button = button("放弃编辑", self._reset, tip="清空本批扫描，原件和已导出的文件会保留")
-        self.output_title = label("整批输出", "muted")
+        self.output_title = label("页面尺寸", "muted")
         self.output_size = Choice()
-        self.output_size.setAccessibleName("全部页面的输出尺寸")
-        self.output_size.setToolTip("PDF 等宽按裁后像素排版，宽 210 毫米，高度随比例变化。无损保留细节，精简更省空间。")
-        self.output_size.addItem(f"PDF 等宽 {PDF_WIDTH_MM} mm · 无损", PDF_NATIVE)
-        self.output_size.addItem(f"PDF 等宽 {PDF_WIDTH_MM} mm · 精简", PDF_COMPACT)
-        self.output_size.addItem(f"缩放至 {WIDTH_PX} 像素宽", UNIFORM_WIDTH)
-        self.output_size.addItem("A4 竖版  ·  2480 × 3508", (2480, 3508))
-        self.output_size.addItem("A4 横版  ·  3508 × 2480", (3508, 2480))
-        self.output_size.addItem("原像素  ·  300 dpi", None)
-        for index, tip in enumerate((
-            "保留每页裁后的完整像素和颜色，PDF 宽度统一，不额外补白。",
-            "同样保留每页的像素尺寸，彩色和灰度用 JPEG 压缩，可能损失少量细节。",
-            "将图像重采样到固定宽度，等比计算高度。",
-            "A4 竖版固定宽高，比例不同时补白。",
-            "A4 横版固定宽高，比例不同时补白。",
-            "按 300 dpi 排版，页面的宽高随裁后像素变化。",
-        )):
-            self.output_size.setItemData(index, tip, Qt.ItemDataRole.ToolTipRole)
+        self.output_size.setAccessibleName("页面尺寸")
+        self.output_size.setToolTip("应用于整批。统一宽度保持裁后像素，A4 会按比例缩放并补白。")
+        for name, value, tip in (
+            ("统一宽度", EQUAL_WIDTH, "PDF 宽 210 毫米，高度随裁后比例变化，不额外补白。"),
+            ("A4 竖版", A4_PORTRAIT, "2480 × 3508 像素，等比缩放并居中补白。"),
+            ("A4 横版", A4_LANDSCAPE, "3508 × 2480 像素，等比缩放并居中补白。"),
+        ):
+            self.output_size.addItem(name, value)
+            self.output_size.setItemData(self.output_size.count()-1, tip, Qt.ItemDataRole.ToolTipRole)
+        self.quality_title = label("输出质量", "muted")
+        self.output_quality = Choice()
+        self.output_quality.setAccessibleName("输出质量")
+        self.output_quality.setToolTip("控制扫描 PDF 的压缩方式。另存图片时，PNG 无损，JPG 有损。")
+        self.output_quality.addItem("高清无损", LOSSLESS)
+        self.output_quality.addItem("精简压缩", COMPACT)
+        self.output_quality.setItemData(0, "无损保存排版后的像素，适合存档。", Qt.ItemDataRole.ToolTipRole)
+        self.output_quality.setItemData(1, "彩色和灰度使用 JPEG 压缩，黑白保持无损。", Qt.ItemDataRole.ToolTipRole)
+        self.output_title.setBuddy(self.output_size)
+        self.quality_title.setBuddy(self.output_quality)
         self.output_size.currentIndexChanged.connect(self.change_size)
+        self.output_quality.currentIndexChanged.connect(self.change_quality)
         top.addWidget(self.output_title)
         top.addWidget(self.output_size)
+        top.addSpacing(5)
+        top.addWidget(self.quality_title)
+        top.addWidget(self.output_quality)
         self.resume = button("继续扫描", self._resume, "accent")
         top.addWidget(self.resume)
         self.lock = label("")
@@ -202,7 +208,7 @@ class TrialWindow(PhotoSession):
                     QMessageBox.information(self, "请一次打开一份文档", "可打开一张照片或一份多页 PDF。")
                     return
                 from qingscan.markup import MarkupDialog
-                width_mm = PDF_WIDTH_MM if current and self.output_mode in PDF_MODES else None
+                width_mm = PDF_WIDTH_MM if current and self.output_mode == EQUAL_WIDTH else None
                 dialog = MarkupDialog(self, path=paths[0] if paths else None, image=source,
                                       pdf_width_mm=width_mm)
                 if current:
@@ -353,11 +359,13 @@ class TrialWindow(PhotoSession):
             self._home = True
         editor = active and not self._home
         self.stack.setCurrentIndex(int(editor))
-        for widget in (self.open_button, self.home_btn, self.output_title, self.output_size):
+        for widget in (self.open_button, self.home_btn, self.output_title, self.output_size,
+                       self.quality_title, self.output_quality):
             widget.setVisible(editor)
         self.edition.setVisible(not editor)
         self.close_button.setVisible(active)
         self.output_size.setEnabled(not self.busy)
+        self.output_quality.setEnabled(not self.busy)
         self.inset_combo.setEnabled(not self.busy)
         self.home_btn.setEnabled(not self.busy)
         self.lock.setVisible(not editor)
@@ -427,12 +435,12 @@ class TrialWindow(PhotoSession):
         if not self.current_page:
             return
         if self.is_sample:
-            self.file_label.setText("示例  ·  样书交接单" if self.width() >= 980 else "示例")
+            self.file_label.setText("示例  ·  样书交接单" if self.width() >= 1060 else "示例")
             return
-        title = f"第 {self.current_index+1} / {len(self.pages)} 页"
-        if self.width() >= 1024:
+        title = f"{self.current_index+1}/{len(self.pages)}" if self.width() < 1000 else f"第 {self.current_index+1} / {len(self.pages)} 页"
+        if self.width() >= 1100:
             name = self.file_label.fontMetrics().elidedText(self.current_page.spec.source_path.name,
-                Qt.TextElideMode.ElideMiddle, max(64, self.width()-935))
+                Qt.TextElideMode.ElideMiddle, max(64, self.width()-1030))
             title += f"   ·   {name}"
         self.file_label.setText(title)
 
@@ -583,9 +591,10 @@ class TrialWindow(PhotoSession):
             "处理文档\n把文件拖到首页的工具上，或点击工具再选文件。直接拖入 PDF 会打开「整理 PDF」。"
             "扫描后还可直接提取本页文字或添加标注。\n\n"
             "保存副本\nCtrl+O 添加照片，Ctrl+Enter 预览，Ctrl+S 单页导出。"
-            f"默认 PDF 每页宽 {PDF_WIDTH_MM} 毫米，保留裁后像素并按比例定高，不额外补白。"
-            "精简版保持像素尺寸，彩色和灰度用有损 JPEG 压缩。两种 PDF 等宽模式下，"
-            "单独另存图片保持裁后的分辨率。A4 横竖版可能补白。多页请逐页预览后合并。\n\n"
+            "多页请逐页预览后合并。\n\n"
+            f"页面尺寸与输出质量\n默认「统一宽度」将 PDF 页宽设为 {PDF_WIDTH_MM} 毫米，保留裁后像素，不额外补白。"
+            "A4 竖版和横版会等比缩放并补白。PDF 默认「高清无损」，选「精简压缩」可用 JPEG 压缩彩色和灰度页。"
+            "黑白页始终无损。另存为图片时，PNG 无损，JPG 有损。\n\n"
             "点击「首页」保留当前扫描。「放弃编辑」清空本批，原件和已导出的文件不会被改写。")
 
     def _highlight(self, tile=None):

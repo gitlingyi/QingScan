@@ -60,12 +60,12 @@ class BatchScanTests(unittest.TestCase):
             self.assertEqual(result.size, (300, 200))
 
     def test_physical_pages_gray_and_odd_binary_width_are_lossless(self):
-        from qingscan.output import PDF_NATIVE, PDF_COMPACT
+        from qingscan.output import LOSSLESS, COMPACT
         odd = self.make_photo("奇数宽.png", (379, 525), (230, 230, 230))
         pages = [replace(odd, mode="bw"), replace(self.red, mode="gray")]
-        for mode in (PDF_NATIVE, PDF_COMPACT):
-            dest = self.root / (mode + ".pdf")
-            export_pages(pages, dest, size=mode)
+        for quality in (LOSSLESS, COMPACT):
+            dest = self.root / (quality + ".pdf")
+            export_pages(pages, dest, quality=quality)
             with pymupdf.open(dest) as doc:
                 self.assertEqual(len(doc), 2)
                 self.assertFalse(doc.is_repaired)
@@ -76,7 +76,7 @@ class BatchScanTests(unittest.TestCase):
                     self.assertAlmostEqual(page.rect.width * 25.4 / 72, 210, places=3)
                     with render_scan_page(spec) as raster:
                         self.assertEqual(ref[2:4], raster.size)
-                        if mode == PDF_NATIVE or index == 0:
+                        if quality == LOSSLESS or index == 0:
                             with raster.convert("L") as gray:
                                 self.assertEqual(pymupdf.Pixmap(doc, ref[0]).samples, gray.tobytes())
 

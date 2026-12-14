@@ -16,8 +16,8 @@ from qingscan.scanning import (
 )
 from qingscan.photos import read_photo, load_scan_page
 from qingscan.output import (
-    PDF_NATIVE, PDF_COMPACT, PDF_MODES, PDF_WIDTH_MM, UNIFORM_WIDTH, WIDTH_PX,
-    export_page, export_pages, fit_page, render_output, width_size,
+    EQUAL_WIDTH, LOSSLESS, PDF_WIDTH_MM, pdf_points,
+    export_page, export_pages, fit_page, render_output,
 )
 
 
@@ -105,7 +105,7 @@ class WorkingImage:
 def compose_display(result, size):
     # Width-only output covers the whole crop. Its scene is scaled to the
     # actual output pixels in _display_result, never fitted to an A4 sheet.
-    if not size or size in (*PDF_MODES, UNIFORM_WIDTH):
+    if size == EQUAL_WIDTH:
         return _display_image(result)
     scale = min(1., 2000/max(size))
     with fit_page(result, tuple(round(n*scale) for n in size)) as fitted:
@@ -129,8 +129,7 @@ class PhotoSession(ScannerDialog):
             self.preview_label.setText(str(exc))
             return
         self.preview_view.set_image(display, actual)
-        native_mode = mode is None or mode in PDF_MODES
-        pixels = self.result_image if native_mode and self.result_image.size == actual else None
+        pixels = self.result_image if mode == EQUAL_WIDTH and self.result_image.size == actual else None
         self.preview_detail.connect_photo(actual, display.width(), pixels=pixels,
                                           loader=lambda: render_output(spec, mode))
         self._set_preview_label()
@@ -142,21 +141,23 @@ class PhotoSession(ScannerDialog):
     @property
     def sheet_size(self):
         """Current preview geometry only. Never reuse it for the rest of a batch."""
-        if self.output_mode in PDF_MODES:
-            return dimensions(self.current_page.spec.corners) if self.current_page else None
-        if self.output_mode == UNIFORM_WIDTH:
-            return width_size(dimensions(self.current_page.spec.corners)) if self.current_page else None
+        if self.output_mode == EQUAL_WIDTH:
+            if not self.current_page:
+                return None
+            native = dimensions(self.current_page.spec.corners)
+            pdf_points(native, PDF_WIDTH_MM)
+            return native
         return self.output_mode
 
     def _refresh(self):
         super()._refresh()
-        if self.busy or self.output_mode != UNIFORM_WIDTH:
+        if self.busy or self.output_mode != EQUAL_WIDTH:
             return
         for i, page in enumerate(self.pages):
             if not page.previewed:
                 continue
             try:
-                width_size(dimensions(page.spec.corners))
+                pdf_points(dimensions(page.spec.corners), PDF_WIDTH_MM)
             except ScanError as exc:
                 self.batch_export_button.setEnabled(False)
                 if page is self.current_page:
@@ -324,41 +325,40 @@ class PhotoSession(ScannerDialog):
                         busy_button=busy_button, busy_text=busy_text)
 
     def _set_preview_label(self):
-        native = dimensions(self.current_page.spec.corners)
-        w, h = self.sheet_size or native
-        if self.output_mode in PDF_MODES:
-            mm = PDF_WIDTH_MM * h / w
-            dpi = w * 25.4 / PDF_WIDTH_MM
-            lossless = self.output_mode == PDF_NATIVE or self.current_page.spec.mode == "bw"
-            quality = "无损" if lossless else "JPEG 精简"
-            self.preview_label.setText(f"裁后 {w} × {h} 像素  ·  {quality}\n"
-                                       f"PDF {PDF_WIDTH_MM} × {mm:.1f} 毫米  ·  约 {dpi:.0f} dpi")
-            return
-        if self.output_mode == UNIFORM_WIDTH:
-            info = "等比缩放 · 不补白"
+        w, h = self.sheet_size
+        binary = self.current_page.spec.mode == "bw"
+        if self.output_mode == EQUAL_WIDTH:
+            info = f"PDF {PDF_WIDTH_MM} × {PDF_WIDTH_MM * h / w:.1f} 毫米  ·  约 {w * 25.4 / PDF_WIDTH_MM:.0f} dpi"
         else:
-            info = "A4 · 等比补白" if self.sheet_size else "原像素"
-        if self.result_image.size != native:
-            info += " · 大图预览"
-        self.preview_label.setText(f"输出 {w} × {h} 像素  ·  {info}")
+            info = f"{self.output_size.currentText()}  ·  300 dpi  ·  等比补白"
+        quality = "黑白无损" if binary else self.output_quality.currentText()
+        self.preview_label.setText(f"输出 {w} × {h} 像素  ·  {quality}\n{info}")
 
     def change_size(self):
         if self.busy or not self.pages:
             return
-        if self.output_mode == PDF_NATIVE:
-            note = "PDF 每页宽 210 毫米，按裁后比例定高。保留裁后像素，无损保存，文件可能较大。"
-        elif self.output_mode == PDF_COMPACT:
-            note = "PDF 每页宽 210 毫米，保留像素尺寸。彩色和灰度采用有损 JPEG，黑白仍用无损。"
-        elif self.output_mode == UNIFORM_WIDTH:
-            note = f"每页宽 {WIDTH_PX} 像素，高度随裁后比例变化。保留整个选区，不额外补白。"
-        elif self.output_mode is None:
-            note = "每页按裁后像素导出，页面尺寸可能不同。"
+        if self.output_mode == EQUAL_WIDTH:
+            note = "PDF 每页宽 210 毫米，高度按裁后比例调整。保留像素，不额外补白。"
         else:
-            note = "整批输出 A4，等比缩放后居中补白。"
+            note = "整批按所选 A4 尺寸排版，等比缩放后居中补白。"
         self.status_label.setText(note)
         self.reveal.hide()
         if self.current_page and self.current_page.previewed and self.result_image is not None:
             self._display_result(compose_display(self.result_image, self.output_mode))
+        self._refresh()
+
+    def change_quality(self):
+        if self.busy or not self.pages:
+            return
+        # PDF encoding does not affect crop geometry, zoom or preview readiness.
+        self.reveal.hide()
+        if self.export_button.isEnabled():
+            self._set_preview_label()
+        if self.output_quality.currentData() == LOSSLESS:
+            note = "PDF 无损保存排版后的扫描结果，适合存档。"
+        else:
+            note = "PDF 对彩色和灰度页使用 JPEG 压缩，像素尺寸不变。黑白页始终无损。"
+        self.status_label.setText(note)
         self._refresh()
 
     @staticmethod
@@ -421,6 +421,7 @@ class PhotoSession(ScannerDialog):
     def _save_pages(self, indices, destination, batch):
         selected = [(i, self.pages[i].spec) for i in indices]
         size = self.output_mode
+        quality = self.output_quality.currentData()
 
         def verify():
             errors = []
@@ -436,8 +437,9 @@ class PhotoSession(ScannerDialog):
             verify()
             try:
                 if batch:
-                    return export_pages([spec for i, spec in selected], destination, size, self._progress)
-                return export_page(selected[0][1], destination, size)
+                    return export_pages([spec for i, spec in selected], destination, size,
+                                        self._progress, quality=quality)
+                return export_page(selected[0][1], destination, size, quality=quality)
             except Exception:
                 verify()
                 raise

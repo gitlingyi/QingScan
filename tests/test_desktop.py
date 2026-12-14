@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import pymupdf
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageDraw
 from PySide6.QtCore import QEvent, QPointF, Qt, QThread
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
@@ -135,9 +135,14 @@ class DesktopTests(unittest.TestCase):
                     self.assertGreater(rgb[channel] - rgb[2-channel], 100)
 
     def test_default_physical_width_keeps_each_crop_and_preview(self):
-        from qingscan.output import PDF_NATIVE, PDF_COMPACT, UNIFORM_WIDTH
+        from qingscan.output import EQUAL_WIDTH, LOSSLESS, COMPACT
         win = self.open_window(TrialWindow())
-        self.assertEqual(win.output_mode, PDF_NATIVE)
+        self.assertEqual([win.output_size.itemText(i) for i in range(win.output_size.count())],
+                         ["统一宽度", "A4 竖版", "A4 横版"])
+        self.assertEqual([win.output_quality.itemText(i) for i in range(win.output_quality.count())],
+                         ["高清无损", "精简压缩"])
+        self.assertEqual(win.output_mode, EQUAL_WIDTH)
+        self.assertEqual(win.output_quality.currentData(), LOSSLESS)
         win.auto_check.setChecked(False)
         files = [self.photo("纵向.jpg", "red", (800, 925)),
                  self.photo("横向.png", "blue", (3050, 1320))]
@@ -164,10 +169,15 @@ class DesktopTests(unittest.TestCase):
         with Image.open(image) as png:
             self.assertEqual(png.size, sizes[1])
             self.assertEqual(png.tobytes(), reference[1])
-        for mode in (PDF_NATIVE, PDF_COMPACT):
-            win.output_size.setCurrentIndex(win.output_size.findData(mode))
+        win.preview_view.zoom(1.25)
+        zoom = win.preview_view.transform().m11()
+        for quality in (LOSSLESS, COMPACT):
+            win.output_quality.setCurrentIndex(win.output_quality.findData(quality))
+            self.assertEqual(win.output_mode, EQUAL_WIDTH)
             self.assertEqual(win.preview_view.image_size, sizes[1])
-            pdf = self.root / (mode + ".pdf")
+            self.assertAlmostEqual(win.preview_view.transform().m11(), zoom)
+            self.assertTrue(win.batch_export_button.isEnabled())
+            pdf = self.root / (quality + ".pdf")
             win.export_pdf_to(pdf)
             self.settle(win)
             with pymupdf.open(pdf) as doc:
@@ -178,108 +188,81 @@ class DesktopTests(unittest.TestCase):
                     self.assertAlmostEqual(page.rect.height * 25.4/72, 210*h/w, places=3)
                     ref = page.get_images()[0]
                     self.assertEqual(ref[2:4], (w, h))
-                    self.assertEqual(ref[8], "FlateDecode" if mode == PDF_NATIVE else "DCTDecode")
+                    self.assertEqual(ref[8], "FlateDecode" if quality == LOSSLESS else "DCTDecode")
                     rect, = page.get_image_rects(ref[0])
                     for edge, actual in zip(page.rect, rect):
                         self.assertAlmostEqual(edge, actual, places=3)
-                    if mode == PDF_NATIVE:
+                    if quality == LOSSLESS:
                         self.assertEqual(pymupdf.Pixmap(doc, ref[0]).samples, reference[i])
         with pymupdf.open(single) as doc:
             ref = doc[0].get_images()[0]
             self.assertEqual(ref[2:4], sizes[1])
             self.assertAlmostEqual(doc[0].rect.width * 25.4/72, 210, places=3)
             self.assertEqual(pymupdf.Pixmap(doc, ref[0]).samples, reference[1])
-        win.output_size.setCurrentIndex(win.output_size.findData(UNIFORM_WIDTH))
-        self.assertEqual(win.preview_view.image_size, (2480, 1072))
-        win.output_size.setCurrentIndex(win.output_size.findData(PDF_NATIVE))
+        win.output_size.setCurrentIndex(1)
+        self.assertEqual(win.preview_view.image_size, (2480, 3508))
+        self.assertEqual(win.output_quality.currentData(), COMPACT)
+        win.output_size.setCurrentIndex(0)
         self.assertEqual(win.preview_view.image_size, sizes[1])
         self.assertEqual([page.spec for page in win.pages], specs)
 
-    def test_common_width_preserves_entire_selection_and_page_order(self):
-        from qingscan.output import UNIFORM_WIDTH, width_size
-        from qingscan.scanning import ScanError
-        self.assertEqual(width_size((2500, 3500)), (2480, 3472))
-        self.assertEqual(width_size((2600, 3700)), (2480, 3529))
-        self.assertEqual(width_size((2400, 3400)), (2480, 3513))
-        with self.assertRaises(ScanError):
-            width_size((100, 2000))
+    def test_each_page_size_supports_both_pdf_qualities(self):
+        from qingscan.output import COMPACT, LOSSLESS, fit_page
 
-        # This landscape ratio used to lose a column when rounded to a
-        # bounding rectangle and then fitted again. Mark all four edges.
-        files = []
-        sizes = [(3009, 1301), (600, 840)]
-        for i, (w, h) in enumerate(sizes):
-            src = self.root / f"测试样张{i}.png"
-            with Image.new("RGB", (w+60, h+60), "white") as im:
-                draw = ImageDraw.Draw(im)
-                draw.rectangle((30, 30, w+29, h+29), fill="#183b7a")
-                x, y = 30+w//2, 30+h//2
-                draw.ellipse((x-100, y-100, x+99, y+99), fill="red")
-                im.save(src)
-            files.append(self.keep(src))
         win = self.open_window(TrialWindow())
         win.auto_check.setChecked(False)
-        win.open_files(files)
+        win.open_files([self.photo("文件.png", "red", (900, 700))])
         self.settle(win)
-        win.output_size.setCurrentIndex(win.output_size.findData(UNIFORM_WIDTH))
-        self.assertEqual(win.output_mode, UNIFORM_WIDTH)
-        for i, (w, h) in enumerate(sizes):
-            win.page_list.setCurrentRow(i)
-            self.settle(win)
-            win.strength_slider.setValue(0)
-            win.source_view.set_corners([(30,30), (w+29,30), (w+29,h+29), (30,h+29)])
-            win.preview_button.click()
-            self.settle(win)
-            self.assertEqual(win.preview_view.image_size, width_size((w,h)))
-        file = self.root / "单页.png"
-        win.export_to(file)
-        self.settle(win)
-        with Image.open(file) as png:
-            self.assertEqual(png.size, (2480,3472))
-            self.assertEqual(png.getpixel((0,0)), (24,59,122))
-            self.assertEqual(png.getpixel((2479,3471)), (24,59,122))
-            # Compare the entire image, including the antialiased edge of
-            # the circle, to a single uniform resize of the exact source crop.
-            with Image.open(files[1]) as photo, photo.crop((30, 30, 630, 870)) as crop:
-                with crop.resize((2480, 3472), Image.Resampling.LANCZOS) as reference:
-                    self.assertIsNone(ImageChops.difference(png, reference).getbbox())
-        win.move_up_button.click()
-        pdf = self.root / "不同页高.pdf"
-        win.export_pdf_to(pdf)
-        self.settle(win)
-        with pymupdf.open(pdf) as doc:
-            self.assertEqual(len(doc), 2)
-            for page, expected in zip(doc, ((2480,3472), (2480,1072))):
-                ref = page.get_images(full=True)[0]
-                self.assertEqual(ref[2:4], expected)
-                self.assertAlmostEqual(page.rect.width, expected[0]*72/300, places=3)
-                self.assertAlmostEqual(page.rect.height, expected[1]*72/300, places=3)
-                pix = pymupdf.Pixmap(doc, ref[0])
-                for x in (0, pix.width-1):
-                    for y in (0, pix.height-1):
-                        self.assertLess(max(pix.pixel(x, y)), 160)
-        win.rotate_button.click()
-        self.settle(win)
+        win.source_view.set_corners([(80, 85), (819, 85), (819, 614), (80, 614)])
         win.preview_button.click()
         self.settle(win)
-        self.assertEqual(win.preview_view.image_size, width_size((840, 600)))
+        spec = win.current_page.spec
+        for i, expected in enumerate(((740, 530), (2480, 3508), (3508, 2480))):
+            previous_quality = win.output_quality.currentData()
+            win.output_size.setCurrentIndex(i)
+            self.assertEqual(win.output_quality.currentData(), previous_quality)
+            for quality in (COMPACT, LOSSLESS):
+                with self.subTest(size=expected, quality=quality):
+                    win.output_quality.setCurrentIndex(win.output_quality.findData(quality))
+                    self.assertEqual(win.output_size.currentIndex(), i)
+                    self.assertEqual(win.current_page.spec, spec)
+                    self.assertEqual(win.preview_view.image_size, expected)
+                    self.assertIn(win.output_quality.currentText(), win.preview_label.text())
+                    path = self.root / f"scan-{i}-{quality}.pdf"
+                    win.export_to(path)
+                    self.assertFalse(win.output_size.isEnabled())
+                    self.assertFalse(win.output_quality.isEnabled())
+                    self.settle(win)
+                    self.assertTrue(win.output_quality.isEnabled())
+                    with pymupdf.open(path) as pdf:
+                        page = pdf[0]
+                        image, = page.get_images()
+                        self.assertEqual(image[2:4], expected)
+                        self.assertEqual(image[8], "DCTDecode" if quality == COMPACT else "FlateDecode")
+                        if i:
+                            self.assertAlmostEqual(page.rect.width, expected[0] * 72/300, places=3)
+                            self.assertAlmostEqual(page.rect.height, expected[1] * 72/300, places=3)
+                        else:
+                            self.assertAlmostEqual(page.rect.width * 25.4/72, 210, places=3)
+                        if quality == LOSSLESS:
+                            with fit_page(win.result_image, expected) as ref:
+                                data = pymupdf.Pixmap(pdf, image[0]).samples
+                                self.assertTrue(data == ref.tobytes(), "Layout pixels changed in the PDF")
 
-    def test_excessive_proportional_height_recovers_without_losing_crop(self):
-        from qingscan.output import UNIFORM_WIDTH
+    def test_tall_page_keeps_crop_when_switching_to_a4(self):
         win = self.open_window(TrialWindow())
-        win.output_size.setCurrentIndex(win.output_size.findData(UNIFORM_WIDTH))
         win.auto_check.setChecked(False)
-        win.open_files([self.photo("长图.png", "red", (400, 1600))])
+        win.open_files([self.photo("长图.png", "red", (400, 3000))])
         self.settle(win)
-        points = [(120, 10), (219, 10), (219, 1509), (120, 1509)]
+        points = [(120, 10), (219, 10), (219, 2909), (120, 2909)]
         win.source_view.set_corners(points)
         win.preview_button.click()
         self.settle(win)
         self.assertFalse(win.export_button.isEnabled())
         self.assertFalse(win.batch_export_button.isEnabled())
-        self.assertIn("超出", win.preview_label.text())
-        win.output_size.setCurrentIndex(win.output_size.findText("原像素", Qt.MatchFlag.MatchStartsWith))
-        self.assertEqual(win.preview_view.image_size, (100, 1500))
+        self.assertIn("A4", win.preview_label.text())
+        win.output_size.setCurrentIndex(1)
+        self.assertEqual(win.preview_view.image_size, (2480, 3508))
         self.assertEqual(win.current_page.spec.corners, tuple(points))
         self.assertTrue(win.export_button.isEnabled())
 
@@ -290,7 +273,6 @@ class DesktopTests(unittest.TestCase):
         win.auto_check.setChecked(False)
         win.open_files([self.photo("原图.png", "blue")])
         self.settle(win)
-        win.output_size.setCurrentIndex(win.output_size.findText("原像素", Qt.MatchFlag.MatchStartsWith))
         view = win.source_view
         before = view.corners()
         start = view.mapFromScene(QPointF(*before[0]))
