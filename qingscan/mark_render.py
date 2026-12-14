@@ -13,6 +13,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter
 
 from qingscan.scanning import _check_size, _fresh_rgb, _local_path, ScanError
 from qingscan.photos import read_photo
+from qingscan.output import pdf_points
 
 LIMIT = 256 * 1024 * 1024
 PREVIEW_SIDE = 2560
@@ -43,13 +44,14 @@ class Source:
     pdf: bytes | None = None
     frame: QImage | None = None
     photo: Image.Image | None = field(default=None, repr=False)
+    pdf_width_mm: float | None = None
 
     @property
     def full_size(self):
         return self.photo.size if self.photo is not None else None
 
     @classmethod
-    def _photo(cls, original, path=None, digest=None):
+    def _photo(cls, original, path=None, digest=None, *, pdf_width_mm=None):
         try:
             width, height = _check_size(original.size)
         except ScanError as exc:
@@ -63,12 +65,12 @@ class Source:
                 preview = _pixels(thumb)
         # A supplied scan belongs to the parent window. It stays read-only until
         # the dialog and its export thread have both finished.
-        return cls(path, digest, 1, frame=preview, photo=original)
+        return cls(path, digest, 1, frame=preview, photo=original, pdf_width_mm=pdf_width_mm)
 
     @classmethod
-    def load(cls, path=None, image=None):
+    def load(cls, path=None, image=None, *, pdf_width_mm=None):
         if image is not None:
-            return cls._photo(image)
+            return cls._photo(image, pdf_width_mm=pdf_width_mm)
         path = _local_path(path)
         if path.suffix.lower() != ".pdf":
             im, digest = read_photo(path)
@@ -96,8 +98,8 @@ class Source:
 
     def page(self, index, doc=None):
         if self.pdf is None:
-            width, height = self.full_size or self.frame.size().toTuple()
-            return self.frame, width * 0.24, height * 0.24
+            pixels = self.full_size or self.frame.size().toTuple()
+            return self.frame, *pdf_points(pixels, self.pdf_width_mm)
         import pymupdf
         if doc is None:
             with pymupdf.open(stream=self.pdf, filetype="pdf") as opened:

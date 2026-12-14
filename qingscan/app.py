@@ -28,7 +28,7 @@ try:
     )
     from qingscan.photos import PHOTO_FILTER, PHOTO_SUFFIXES
     from qingscan.session import PhotoSession
-    from qingscan.output import UNIFORM_WIDTH, WIDTH_PX
+    from qingscan.output import PDF_NATIVE, PDF_COMPACT, PDF_WIDTH_MM, PDF_MODES, UNIFORM_WIDTH, WIDTH_PX
     from qingscan.detail import ScanDetail
     from qingscan.widgets import Choice, row, column, button, label, PaperView, glyph, confirm_discard
     from qingscan.home import start_page
@@ -75,11 +75,22 @@ class TrialWindow(PhotoSession):
         self.output_title = label("整批输出", "muted")
         self.output_size = Choice()
         self.output_size.setAccessibleName("全部页面的输出尺寸")
-        self.output_size.setToolTip("统一宽度会按每页裁后比例计算高度，不加白边。需要固定纸张尺寸时可选 A4。")
-        self.output_size.addItem(f"统一宽度  ·  {WIDTH_PX} 像素", UNIFORM_WIDTH)
+        self.output_size.setToolTip("PDF 等宽按裁后像素排版，宽 210 毫米，高度随比例变化。无损保留细节，精简更省空间。")
+        self.output_size.addItem(f"PDF 等宽 {PDF_WIDTH_MM} mm · 无损", PDF_NATIVE)
+        self.output_size.addItem(f"PDF 等宽 {PDF_WIDTH_MM} mm · 精简", PDF_COMPACT)
+        self.output_size.addItem(f"缩放至 {WIDTH_PX} 像素宽", UNIFORM_WIDTH)
         self.output_size.addItem("A4 竖版  ·  2480 × 3508", (2480, 3508))
         self.output_size.addItem("A4 横版  ·  3508 × 2480", (3508, 2480))
-        self.output_size.addItem("原像素  ·  按各页裁边", None)
+        self.output_size.addItem("原像素  ·  300 dpi", None)
+        for index, tip in enumerate((
+            "保留每页裁后的完整像素和颜色，PDF 宽度统一，不额外补白。",
+            "同样保留每页的像素尺寸，彩色和灰度用 JPEG 压缩，可能损失少量细节。",
+            "将图像重采样到固定宽度，等比计算高度。",
+            "A4 竖版固定宽高，比例不同时补白。",
+            "A4 横版固定宽高，比例不同时补白。",
+            "按 300 dpi 排版，页面的宽高随裁后像素变化。",
+        )):
+            self.output_size.setItemData(index, tip, Qt.ItemDataRole.ToolTipRole)
         self.output_size.currentIndexChanged.connect(self.change_size)
         top.addWidget(self.output_title)
         top.addWidget(self.output_size)
@@ -191,7 +202,9 @@ class TrialWindow(PhotoSession):
                     QMessageBox.information(self, "请一次打开一份文档", "可打开一张照片或一份多页 PDF。")
                     return
                 from qingscan.markup import MarkupDialog
-                dialog = MarkupDialog(self, path=paths[0] if paths else None, image=source)
+                width_mm = PDF_WIDTH_MM if current and self.output_mode in PDF_MODES else None
+                dialog = MarkupDialog(self, path=paths[0] if paths else None, image=source,
+                                      pdf_width_mm=width_mm)
                 if current:
                     dialog.scan_exported.connect(self._separate_copy)
             else:
@@ -570,8 +583,9 @@ class TrialWindow(PhotoSession):
             "处理文档\n把文件拖到首页的工具上，或点击工具再选文件。直接拖入 PDF 会打开「整理 PDF」。"
             "扫描后还可直接提取本页文字或添加标注。\n\n"
             "保存副本\nCtrl+O 添加照片，Ctrl+Enter 预览，Ctrl+S 单页导出。"
-            f"默认统一为 {WIDTH_PX} 像素宽，高度按裁后比例计算，不补白、不二次裁切。"
-            "A4 横竖版会补白。原像素保留各页裁后尺寸。多页请逐页预览后合并。\n\n"
+            f"默认 PDF 每页宽 {PDF_WIDTH_MM} 毫米，保留裁后像素并按比例定高，不额外补白。"
+            "精简版保持像素尺寸，彩色和灰度用有损 JPEG 压缩。两种 PDF 等宽模式下，"
+            "单独另存图片保持裁后的分辨率。A4 横竖版可能补白。多页请逐页预览后合并。\n\n"
             "点击「首页」保留当前扫描。「放弃编辑」清空本批，原件和已导出的文件不会被改写。")
 
     def _highlight(self, tile=None):

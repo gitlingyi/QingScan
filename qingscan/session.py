@@ -15,7 +15,10 @@ from qingscan.scanning import (
     _check_size, _local_path, scan_image, validate_corners,
 )
 from qingscan.photos import read_photo, load_scan_page
-from qingscan.output import UNIFORM_WIDTH, WIDTH_PX, export_page, export_pages, fit_page, render_output, width_size
+from qingscan.output import (
+    PDF_NATIVE, PDF_COMPACT, PDF_MODES, PDF_WIDTH_MM, UNIFORM_WIDTH, WIDTH_PX,
+    export_page, export_pages, fit_page, render_output, width_size,
+)
 
 
 def dimensions(corners):
@@ -102,7 +105,7 @@ class WorkingImage:
 def compose_display(result, size):
     # Width-only output covers the whole crop. Its scene is scaled to the
     # actual output pixels in _display_result, never fitted to an A4 sheet.
-    if not size or size == UNIFORM_WIDTH:
+    if not size or size in (*PDF_MODES, UNIFORM_WIDTH):
         return _display_image(result)
     scale = min(1., 2000/max(size))
     with fit_page(result, tuple(round(n*scale) for n in size)) as fitted:
@@ -126,7 +129,8 @@ class PhotoSession(ScannerDialog):
             self.preview_label.setText(str(exc))
             return
         self.preview_view.set_image(display, actual)
-        pixels = self.result_image if mode is None and self.result_image.size == actual else None
+        native_mode = mode is None or mode in PDF_MODES
+        pixels = self.result_image if native_mode and self.result_image.size == actual else None
         self.preview_detail.connect_photo(actual, display.width(), pixels=pixels,
                                           loader=lambda: render_output(spec, mode))
         self._set_preview_label()
@@ -138,6 +142,8 @@ class PhotoSession(ScannerDialog):
     @property
     def sheet_size(self):
         """Current preview geometry only. Never reuse it for the rest of a batch."""
+        if self.output_mode in PDF_MODES:
+            return dimensions(self.current_page.spec.corners) if self.current_page else None
         if self.output_mode == UNIFORM_WIDTH:
             return width_size(dimensions(self.current_page.spec.corners)) if self.current_page else None
         return self.output_mode
@@ -320,6 +326,14 @@ class PhotoSession(ScannerDialog):
     def _set_preview_label(self):
         native = dimensions(self.current_page.spec.corners)
         w, h = self.sheet_size or native
+        if self.output_mode in PDF_MODES:
+            mm = PDF_WIDTH_MM * h / w
+            dpi = w * 25.4 / PDF_WIDTH_MM
+            lossless = self.output_mode == PDF_NATIVE or self.current_page.spec.mode == "bw"
+            quality = "无损" if lossless else "JPEG 精简"
+            self.preview_label.setText(f"裁后 {w} × {h} 像素  ·  {quality}\n"
+                                       f"PDF {PDF_WIDTH_MM} × {mm:.1f} 毫米  ·  约 {dpi:.0f} dpi")
+            return
         if self.output_mode == UNIFORM_WIDTH:
             info = "等比缩放 · 不补白"
         else:
@@ -331,7 +345,11 @@ class PhotoSession(ScannerDialog):
     def change_size(self):
         if self.busy or not self.pages:
             return
-        if self.output_mode == UNIFORM_WIDTH:
+        if self.output_mode == PDF_NATIVE:
+            note = "PDF 每页宽 210 毫米，按裁后比例定高。保留裁后像素，无损保存，文件可能较大。"
+        elif self.output_mode == PDF_COMPACT:
+            note = "PDF 每页宽 210 毫米，保留像素尺寸。彩色和灰度采用有损 JPEG，黑白仍用无损。"
+        elif self.output_mode == UNIFORM_WIDTH:
             note = f"每页宽 {WIDTH_PX} 像素，高度随裁后比例变化。保留整个选区，不额外补白。"
         elif self.output_mode is None:
             note = "每页按裁后像素导出，页面尺寸可能不同。"
@@ -427,7 +445,13 @@ class PhotoSession(ScannerDialog):
         def done(path):
             self.last_export = Path(path)
             prefix = f"已按列表顺序导出 {len(selected)} 页" if batch else "当前页已导出"
-            self.status_label.setText(f"{prefix}  ·  {self.status_label.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, 145)}")
+            name = self.status_label.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, 128)
+            try:
+                length = path.stat().st_size
+                amount = f"{length/1_000_000:.2f} MB" if length >= 1_000_000 else f"{max(1, round(length/1000))} KB"
+            except OSError:
+                amount = ""
+            self.status_label.setText("  ·  ".join(part for part in (prefix, amount, name) if part))
 
         self._start_job(write, done, "正在按原图处理并导出…",
                         busy_button=self.batch_export_button if batch else self.export_button,

@@ -93,8 +93,8 @@ def _jpeg(stream, w, h, strips):
     stream.write(b"\xff\xd9")
 
 
-def _pdf(stream, w, h, strips):
-    """A single RGB image XObject at 300 dpi with an indirect stream length.
+def _pdf(stream, w, h, strips, points):
+    """A single lossless RGB image XObject at the requested physical page size.
 
     Writing the image directly keeps just the current raster strip in memory
     and avoids hairline seams between adjacent PDF images at fractional zoom.
@@ -108,7 +108,7 @@ def _pdf(stream, w, h, strips):
         offsets.append(stream.tell())
         write(f"{len(offsets)} 0 obj\n{text}")
 
-    width, height = f"{w * 0.24:.2f}", f"{h * 0.24:.2f}"
+    width, height = (f"{value:.6f}" for value in points)
     stream.write(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
     obj("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
     obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
@@ -134,5 +134,11 @@ def _pdf(stream, w, h, strips):
 
 
 def write_photo(stream, source, marks, suffix):
-    writer = {".png": _png, ".jpg": _jpeg, ".jpeg": _jpeg, ".pdf": _pdf}[suffix]
-    writer(stream, *source.full_size, _strips(source, marks))
+    strips = _strips(source, marks)
+    if suffix == ".pdf":
+        # The PDF media box and drawing matrix change together. The embedded
+        # raster and the coordinates of every opaque mask remain in source pixels.
+        _pdf(stream, *source.full_size, strips, source.page(0)[1:])
+    else:
+        writer = {".png": _png, ".jpg": _jpeg, ".jpeg": _jpeg}[suffix]
+        writer(stream, *source.full_size, strips)

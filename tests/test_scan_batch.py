@@ -59,6 +59,27 @@ class BatchScanTests(unittest.TestCase):
         with load_scan_page(rotated) as result:
             self.assertEqual(result.size, (300, 200))
 
+    def test_physical_pages_gray_and_odd_binary_width_are_lossless(self):
+        from qingscan.output import PDF_NATIVE, PDF_COMPACT
+        odd = self.make_photo("奇数宽.png", (379, 525), (230, 230, 230))
+        pages = [replace(odd, mode="bw"), replace(self.red, mode="gray")]
+        for mode in (PDF_NATIVE, PDF_COMPACT):
+            dest = self.root / (mode + ".pdf")
+            export_pages(pages, dest, size=mode)
+            with pymupdf.open(dest) as doc:
+                self.assertEqual(len(doc), 2)
+                self.assertFalse(doc.is_repaired)
+                for index, spec in enumerate(pages):
+                    page = doc[index]
+                    ref, = page.get_images()
+                    self.assertEqual(ref[4], 1 if index == 0 else 8)
+                    self.assertAlmostEqual(page.rect.width * 25.4 / 72, 210, places=3)
+                    with render_scan_page(spec) as raster:
+                        self.assertEqual(ref[2:4], raster.size)
+                        if mode == PDF_NATIVE or index == 0:
+                            with raster.convert("L") as gray:
+                                self.assertEqual(pymupdf.Pixmap(doc, ref[0]).samples, gray.tobytes())
+
     def test_changed_source_aborts_entire_pdf(self):
         self.blue.source_path.write_bytes(self.red.source_path.read_bytes())
         destination = self.root / 'must-not-exist.pdf'

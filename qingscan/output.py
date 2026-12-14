@@ -1,19 +1,36 @@
-"""Export rectified photos at a common width, fixed paper size or native size."""
+"""Place rectified rasters on PDF pages independently of their pixel dimensions."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import io
 import os
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from qingscan import scanning as scan
 from qingscan.photos import render_scan_page
 from qingscan.scanning import ScanError, ScanPageSpec
 
 
+PDF_NATIVE = "pdf_native"
+PDF_COMPACT = "pdf_compact"
+PDF_MODES = (PDF_NATIVE, PDF_COMPACT)
+PDF_WIDTH_MM = 210
 UNIFORM_WIDTH = "uniform_width"
 WIDTH_PX = 2480
+
+
+def pdf_points(pixels, width_mm=None) -> tuple[float, float]:
+    """Page dimensions in PDF points. Mapping the image does not resample it."""
+    w, h = scan._check_size(pixels)
+    if width_mm is None:
+        return w * 72 / scan.PDF_DPI, h * 72 / scan.PDF_DPI
+    width = width_mm * 72 / 25.4
+    height = width * h / w
+    if not (1 <= width <= 14400 and 1 <= height <= 14400):
+        raise ScanError("按 210 毫米等宽排版后页高超限，请改用原像素 300 dpi 或分段扫描。")
+    return width, height
 
 
 def width_size(native: tuple[int, int]) -> tuple[int, int]:
@@ -29,7 +46,7 @@ def fit_page(image: Image.Image, size: tuple[int, int] | str | None) -> Image.Im
     """Only the fixed paper presets can add white margins."""
     if size == UNIFORM_WIDTH:
         return image.resize(width_size(image.size), Image.Resampling.LANCZOS)
-    if size is None:
+    if size is None or size in PDF_MODES:
         return image.copy()
     width, height = scan._check_size(size)
     if image.mode != "RGB":
@@ -50,15 +67,17 @@ def fit_page(image: Image.Image, size: tuple[int, int] | str | None) -> Image.Im
 def render_output(spec, size):
     # Never resample the screen preview. render_scan_page checks the original's
     # digest and orientation, then applies the saved corners and enhancement.
-    if size is None:
+    if size is None or size in PDF_MODES:
         return render_scan_page(spec)
     with render_scan_page(spec) as original:
         return fit_page(original, size)
 
 
-def export_page(spec: ScanPageSpec, destination, size=None) -> Path:
+def export_page(spec: ScanPageSpec, destination, size=PDF_NATIVE) -> Path:
     """Save one PNG, JPEG or image-only PDF using the scanner's exclusive writer."""
-    if size is not None and size != UNIFORM_WIDTH:
+    if size in PDF_MODES and scan._local_path(destination).suffix.lower() == ".pdf":
+        return export_pages([spec], destination, size)
+    if size is not None and size not in (*PDF_MODES, UNIFORM_WIDTH):
         size = scan._check_size(size)
     try:
         with render_output(spec, size) as page:
@@ -77,9 +96,59 @@ def _encoded_page(spec, size):
         return buf.getvalue(), page.size
 
 
-def export_pages(specs: list[ScanPageSpec], destination, size=None, progress=None) -> Path:
+def _physical_image(spec, compact):
+    """Encode without resizing. Grayscale needs one channel, binary just one bit."""
+    with render_scan_page(spec) as page, ExitStack() as stack:
+        if spec.mode == "bw":
+            image = stack.enter_context(page.convert("1", dither=Image.Dither.NONE))
+        elif spec.mode == "gray":
+            image = stack.enter_context(page.convert("L"))
+        else:
+            image = page
+        if compact and image.mode != "1":
+            with io.BytesIO() as buf:
+                image.save(buf, "JPEG", quality=95, subsampling=0, optimize=True)
+                return buf.getvalue(), image.size, image.mode, "DCTDecode"
+
+        # PNG IDAT already contains a complete zlib stream using PNG filters.
+        # Embed only its image data. This avoids a second full RGB decode and
+        # does not copy the source file's palette, metadata or extra images.
+        chunks = PngImagePlugin.getchunks(image, compress_level=6)
+        data = b"".join(data for tag, data, _ in chunks if tag == b"IDAT")
+        if not data:
+            raise ScanError("无法无损编码当前页，请检查照片。")
+        return data, image.size, image.mode, "FlateDecode"
+
+
+def _place_physical(document, data, pixels, mode, codec):
+    """Attach one raster directly to a matching, edge-to-edge PDF MediaBox."""
+    width, height = pdf_points(pixels, PDF_WIDTH_MM)
+    page = document.new_page(width=width, height=height)
+    colors = 3 if mode == "RGB" else 1
+    space = "DeviceRGB" if colors == 3 else "DeviceGray"
+    bits = 1 if mode == "1" else 8
+    w, h = pixels
+    ref = document.get_new_xref()
+    document.update_object(ref, f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                               f"/ColorSpace /{space} /BitsPerComponent {bits} >>")
+    document.update_stream(ref, data, compress=False)
+    document.xref_set_key(ref, "Filter", "/" + codec)
+    if codec == "FlateDecode":
+        document.xref_set_key(ref, "DecodeParms", f"<< /Predictor 15 /Colors {colors} "
+                              f"/Columns {w} /BitsPerComponent {bits} >>")
+    document.xref_set_key(page.xref, "Resources", f"<< /XObject << /Scan {ref} 0 R >> >>")
+    draw = document.get_new_xref()
+    document.update_object(draw, "<< >>")
+    # Use the actual page dimensions. Do not separately round the placement
+    # matrix and leave a thin uncovered strip at a fractional point boundary.
+    commands = f"q\n{page.rect.width:.8f} 0 0 {page.rect.height:.8f} 0 0 cm\n/Scan Do\nQ\n"
+    document.update_stream(draw, commands.encode("ascii"))
+    page.set_contents(draw)
+
+
+def export_pages(specs: list[ScanPageSpec], destination, size=PDF_NATIVE, progress=None) -> Path:
     """Resolve each PDF page independently from its actual rendered image."""
-    if size is not None and size != UNIFORM_WIDTH:
+    if size is not None and size not in (*PDF_MODES, UNIFORM_WIDTH):
         size = scan._check_size(size)
     if not isinstance(specs, list) or not 1 <= len(specs) <= scan.MAX_SCAN_PAGES:
         raise ScanError(f"每份 PDF 需包含 1 至 {scan.MAX_SCAN_PAGES} 页。")
@@ -107,15 +176,21 @@ def export_pages(specs: list[ScanPageSpec], destination, size=None, progress=Non
                 for index, spec in enumerate(ordered, 1):
                     if progress is not None:
                         progress(f"正在生成第 {index}/{len(ordered)} 页扫描件…")
-                    data, pixels = _encoded_page(spec, size)
+                    if size in PDF_MODES:
+                        data, pixels, mode, codec = _physical_image(spec, size == PDF_COMPACT)
+                    else:
+                        data, pixels = _encoded_page(spec, size)
                     total += len(data)
                     if total > scan.MAX_SCAN_PDF_IMAGE_BYTES:
+                        if size == PDF_NATIVE:
+                            raise ScanError("无损图片合计超过 256 MiB，请改用等宽精简版或分批导出。")
                         raise ScanError("本批扫描图片合计超过 256 MiB，请拆分为较小批次后导出。")
-                    page = document.new_page(width=pixels[0] * 72 / scan.PDF_DPI,
-                                             height=pixels[1] * 72 / scan.PDF_DPI)
-                    # The page has the exact same aspect as its image. Fill the
-                    # complete box even when PDF point coordinates round slightly.
-                    page.insert_image(page.rect, stream=data, keep_proportion=False)
+                    if size in PDF_MODES:
+                        _place_physical(document, data, pixels, mode, codec)
+                    else:
+                        w, h = pdf_points(pixels)
+                        page = document.new_page(width=w, height=h)
+                        page.insert_image(page.rect, stream=data, keep_proportion=False)
                     del data
                 if progress is not None:
                     progress(f"正在保存 {len(ordered)} 页 PDF…")

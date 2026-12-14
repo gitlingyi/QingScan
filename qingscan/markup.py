@@ -375,7 +375,7 @@ class ExportWorker(QThread):
 class MarkupDialog(QDialog):
     scan_exported = Signal(bool)
 
-    def __init__(self, parent=None, path=None, image=None, tool="redact"):
+    def __init__(self, parent=None, path=None, image=None, tool="redact", pdf_width_mm=None):
         super().__init__(parent)
         self.setWindowTitle("标注与遮盖  ·  轻扫")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
@@ -391,7 +391,7 @@ class MarkupDialog(QDialog):
         self._build()
         self.choose_tool(self.tool)
         if path is not None or image is not None:
-            self.load(path, image)
+            self.load(path, image, pdf_width_mm=pdf_width_mm)
 
     def _build(self):
         self.setStyleSheet("""
@@ -786,8 +786,15 @@ class MarkupDialog(QDialog):
         self.mask_info.setText(f"本页已遮盖 {sum(m.kind == 'redact' and m.page == self.index for m in self.marks)} 处")
         self.delete_btn.setVisible(active and self.tool != "watermark")
         self.delete_btn.setEnabled(self.selected is not None)
-        self.hint.setText("PDF 副本只保留标注后的页面外观，原文的文字层与附件都会移除。"
-                          if active else "原件保持不变。关闭窗口后不保存编辑记录或签名。")
+        if not active:
+            hint = "原件保持不变。关闭窗口后不保存编辑记录或签名。"
+        elif self.source.pdf_width_mm is not None:
+            hint = f"PDF 页宽 {self.source.pdf_width_mm:g} 毫米，高度按比例调整。标注后保留原像素，无损写入 PDF。"
+        elif self.source.full_size:
+            hint = "导出 PDF 时保留原像素，按 300 dpi 设置页面尺寸。标注会直接写入图片。"
+        else:
+            hint = "PDF 副本保留页面尺寸和标注后的外观，原有文字层与附件都会移除。"
+        self.hint.setText(hint)
 
     def open_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "打开文件", "", "图片或 PDF (*.jpg *.jpeg *.png *.heic *.heif *.pdf)")
@@ -826,14 +833,14 @@ class MarkupDialog(QDialog):
         self.refresh()
         self.open_btn.setFocus()
 
-    def load(self, path=None, image=None):
+    def load(self, path=None, image=None, *, pdf_width_mm=None):
         if not self._can_leave():
             return
         replacing = self.source is not None
         try:
             def read():
-                item = Source.load(path, image)
-                return item, item.page(0)[0]
+                item = Source.load(path, image, pdf_width_mm=pdf_width_mm)
+                return item, item.frame if item.frame is not None else item.page(0)[0]
             source, frame = self._read(read, "正在读取文件并生成预览…")
             if frame.isNull():
                 raise MarkError("无法加载当前页面。")
@@ -988,7 +995,7 @@ class MarkupDialog(QDialog):
         formats = ["PDF (*.pdf)"]
         if src.count == 1:
             formats.extend(["PNG (*.png)", "JPG (*.jpg *.jpeg)"])
-            if not src.pdf:
+            if not src.pdf and src.pdf_width_mm is None:
                 formats[:2] = formats[1::-1]
         name, fmt = QFileDialog.getSaveFileName(self, "另存副本", str(base.parent / title), ";;".join(formats),
                                                  options=QFileDialog.Option.DontConfirmOverwrite)
