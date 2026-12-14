@@ -35,6 +35,10 @@ def fit_page(image: Image.Image, size: tuple[int, int] | None) -> Image.Image:
 def render_output(spec, size):
     # Never resample the screen preview. render_scan_page checks the original's
     # digest and orientation, then applies the saved corners and enhancement.
+    if spec.frame is not None:
+        if size is not None and tuple(size) != spec.frame.target:
+            raise ScanError("取景框与输出比例不一致，请先检查裁边。")
+        return render_scan_page(spec)
     if size is None:
         return render_scan_page(spec)
     with render_scan_page(spec) as original:

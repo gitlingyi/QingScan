@@ -77,4 +77,4 @@ def load_scan_page(spec):
 
 def render_scan_page(spec):
     with load_scan_page(spec) as source:
-        return scanning.scan_image(source, spec.corners, mode=spec.mode, strength=spec.strength)
+        return scanning.scan_image(source, spec.corners, mode=spec.mode, strength=spec.strength, frame=spec.frame)

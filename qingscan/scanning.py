@@ -37,6 +37,44 @@ class ScanError(ValueError):
 
 
 @dataclass(frozen=True)
+class CropFrame:
+    """Axis-aligned pixel edges in the oriented source, and one batch output size."""
+    box: tuple[float, float, float, float]
+    target: tuple[int, int]
+    manual: bool = False
+
+    @property
+    def ratio(self):
+        return self.target[0] / self.target[1]
+
+    @property
+    def points(self):
+        l, t, r, b = self.box
+        return ((l, t), (r, t), (r, b), (l, b))
+
+    def check(self, source_size):
+        _check_size(self.target)
+        w, h = source_size
+        l, t, r, b = self.box
+        if not (0 <= l < r <= w and 0 <= t < b <= h
+                and math.isclose((r-l)/(b-t), self.ratio, rel_tol=1e-7)):
+            raise ScanError("请调整取景框，使四角位于照片内并保持锁定比例。")
+
+    @classmethod
+    def fit(cls, bounds, target, *, manual=False):
+        """Largest centred rectangle of the required ratio inside these bounds."""
+        l, t, r, b = bounds
+        ratio = target[0] / target[1]
+        if (r-l) > (b-t) * ratio:
+            margin = ((r-l) - (b-t)*ratio) / 2
+            l, r = l + margin, r - margin
+        else:
+            margin = ((b-t) - (r-l)/ratio) / 2
+            t, b = t + margin, b - margin
+        return cls((l, t, r, b), target, manual)
+
+
+@dataclass(frozen=True)
 class ScanPageSpec:
     """Immutable page settings bound to the original file's exact bytes.
 
@@ -52,6 +90,7 @@ class ScanPageSpec:
     rotation: int = 0
     mode: str = "color"
     strength: float = 70
+    frame: CropFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -705,30 +744,54 @@ def _whiten_background(pixels: np.ndarray, strength: float) -> None:
         pixels[top:bottom] = np.rint(strip).astype(np.uint8)
 
 
-def scan_image(image: Image.Image, corners, mode: str = "color", strength: float = 70) -> Image.Image:
+def scan_image(image: Image.Image, corners, mode: str = "color", strength: float = 70, *,
+               frame: CropFrame | None = None, preview_source=None) -> Image.Image:
     """Rectify selected corners and return a full-resolution clean RGB image.
 
     Modes: color / gray / bw. Strength is 0..100; zero only rectifies and applies
-    the requested colour mode. Output dimensions use the longer opposing edges.
+    the requested colour mode. A locked frame bypasses the perspective warp.
     """
     if not isinstance(image, Image.Image):
         raise ScanError("没有可处理的图片，请先导入照片。")
-    points = validate_corners(corners, image.size)
     if not isinstance(mode, str) or mode not in {"color", "gray", "bw"}:
         raise ScanError("扫描模式应为彩色、灰度或黑白。")
     if (isinstance(strength, bool) or not isinstance(strength, numbers.Real)
             or not math.isfinite(float(strength)) or not 0 <= strength <= 100):
         raise ScanError("白底增强强度必须介于 0 和 100 之间。")
-    edge = lambda a, b: math.dist(points[a], points[b])
-    width = round(max(edge(0, 1), edge(3, 2))) + 1
-    height = round(max(edge(0, 3), edge(1, 2))) + 1
-    _check_size((width, height))
     try:
-        destination = np.array(default_corners(width, height), dtype=np.float32)
-        transform = cv2.getPerspectiveTransform(np.array(points, dtype=np.float32), destination)
-        with _fresh_rgb(image) as rgb:
-            pixels = cv2.warpPerspective(np.asarray(rgb), transform, (width, height),
-                                         flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        if frame is not None:
+            # One common scale for both axes. No perspective or padding is
+            # applied to the locked selection, even for non-integer edges.
+            original = preview_source or image.size
+            frame.check(original)
+            w, h = frame.target
+            scale = min(1.0, 2400 / max(w, h)) if preview_source else 1.0
+            width, height = max(2, round(w * scale)), max(2, round(h * scale))
+            sx, sy = image.width / original[0], image.height / original[1]
+            l, t, r, b = frame.box
+            l, t, r, b = l*sx, t*sy, min(image.width, r*sx), min(image.height, b*sy)
+            # Restrict the resampling filter to the selection, so neighbours
+            # outside an integer crop cannot bleed into an exported edge.
+            x, y = math.floor(l), math.floor(t)
+            with image.crop((x, y, math.ceil(r), math.ceil(b))) as region:
+                with region.resize((width, height), Image.Resampling.LANCZOS,
+                                   box=(l-x, t-y, r-x, b-y)) as fitted:
+                    if fitted.mode == "RGB":
+                        pixels = np.array(fitted)
+                    else:
+                        with _fresh_rgb(fitted) as rgb:
+                            pixels = np.array(rgb)
+        else:
+            points = validate_corners(corners, image.size)
+            edge = lambda a, b: math.dist(points[a], points[b])
+            width = round(max(edge(0, 1), edge(3, 2))) + 1
+            height = round(max(edge(0, 3), edge(1, 2))) + 1
+            _check_size((width, height))
+            destination = np.array(default_corners(width, height), dtype=np.float32)
+            transform = cv2.getPerspectiveTransform(np.array(points, dtype=np.float32), destination)
+            with _fresh_rgb(image) as rgb:
+                pixels = cv2.warpPerspective(np.asarray(rgb), transform, (width, height),
+                                             flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         if strength:
             _whiten_background(pixels, float(strength))
         if mode != "color":
@@ -747,6 +810,8 @@ def scan_image(image: Image.Image, corners, mode: str = "color", strength: float
                 gray = binary
             pixels = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
         return Image.fromarray(pixels)
+    except ScanError:
+        raise
     except MemoryError:
         raise ScanError("可用内存不足，请缩小图片后再处理。") from None
     except (cv2.error, OSError, ValueError):

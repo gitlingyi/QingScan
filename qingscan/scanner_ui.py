@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .scanning import (
-    CornerDetection, ScanError, ScanPageSpec, default_corners,
+    CornerDetection, CropFrame, ScanError, ScanPageSpec, default_corners,
     detect_document_corners, validate_corners,
 )
 
@@ -84,8 +84,10 @@ class _CornerHandle(QGraphicsObject):
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.view.image_size:
             width, height = self.view.image_size
-            return QPointF(max(0.0, min(width - 1.0, value.x())),
-                           max(0.0, min(height - 1.0, value.y())))
+            # Locked rectangles use pixel edges; free perspective uses pixel centres.
+            last = 0.0 if getattr(self.view, "aspect", None) else 1.0
+            return QPointF(max(0.0, min(width - last, value.x())),
+                           max(0.0, min(height - last, value.y())))
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self.view._points_changed()
         return super().itemChange(change, value)
@@ -218,6 +220,7 @@ class _ScanPageState:
     spec: ScanPageSpec
     previewed_spec: ScanPageSpec | None = None
     error: str | None = None
+    saved_frame: CropFrame | None = None
     corner_source: str = "full_frame"
     corner_message: str = "当前使用整张图，请对齐纸张四角。"
 
@@ -391,8 +394,9 @@ class ScannerDialog(QDialog):
             self.mode_combo.setCurrentIndex(self.mode_combo.findData(page.spec.mode))
             self.strength_slider.setValue(round(page.spec.strength))
             self.strength_label.setText(str(round(page.spec.strength)))
+            self.source_view.set_aspect(page.spec.frame.ratio if page.spec.frame else None)
             self.source_view.set_image(display, image.size)
-            self.source_view.set_corners(page.spec.corners)
+            self.source_view.set_corners(page.spec.frame.points if page.spec.frame else page.spec.corners)
         finally:
             self._restoring = False
         self._validate_active_corners()

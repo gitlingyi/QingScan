@@ -132,6 +132,96 @@ class DesktopTests(unittest.TestCase):
                     rgb = pix.pixel(pix.width//2, pix.height//2)
                     self.assertGreater(rgb[channel] - rgb[2-channel], 100)
 
+    def test_locked_frame_resize_move_across_pages_and_export(self):
+        win = self.open_window(TrialWindow())
+        win.resize(1180, 740)
+        win.auto_check.setChecked(False)
+        a = self.photo("甲.png", "red", (900, 800))
+        b = self.photo("乙.png", "blue", (790, 630))
+        win.open_files([a, b])
+        self.settle(win)
+        view = win.source_view
+        win.output_size.setCurrentIndex(2)  # native first-page reference
+        free = [(90, 100), (689, 100), (689, 599), (90, 599)]
+        view.set_corners(free)
+        win.lock_ratio.click()
+        self.assertEqual(win.sheet_size, (600, 500))
+        self.assertEqual(win.current_page.spec.frame.box, (90, 100, 690, 600))
+
+        def drag(point, x, y):
+            start = view.mapFromScene(QPointF(*point))
+            end = view.mapFromScene(QPointF(point[0]+x, point[1]+y))
+            QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+            QTest.mouseMove(view.viewport(), end, delay=10)
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+
+        drag(view.corners()[0], 95, 78)
+        l, t, r, bottom = win.current_page.spec.frame.box
+        self.assertGreater(l, 130)
+        self.assertEqual((r, bottom), (690, 600))
+        self.assertAlmostEqual((r-l)/(bottom-t), 1.2)
+        drag(((l+r)/2, (t+bottom)/2), 48, 38)
+        moved = win.current_page.spec.frame
+        x0, y0, x1, y1 = moved.box
+        self.assertGreater(x0, l)
+        self.assertAlmostEqual(x1-x0, r-l)
+        self.assertAlmostEqual(y1-y0, bottom-t)
+        win.preview_button.click()
+        self.settle(win)
+        win.page_list.setCurrentRow(1)
+        self.settle(win)
+        self.assertAlmostEqual(view.aspect, 1.2)
+        win.strength_slider.setValue(0)
+        win.preview_button.click()
+        self.settle(win)
+        self.assertEqual(win.preview_view.image_size, (600, 500))
+        win.move_up_button.click()
+        self.assertEqual(win.sheet_size, (600, 500))
+        target = self.root / "原比例.pdf"
+        win.export_pdf_to(target)
+        self.settle(win)
+        with pymupdf.open(target) as doc:
+            self.assertEqual(len(doc), 2)
+            for page in doc:
+                self.assertEqual(page.get_images()[0][2:4], (600, 500))
+        win.page_list.setCurrentRow(1)
+        self.settle(win)
+        self.assertEqual(win.current_page.spec.frame, moved)
+        # Changing ratios and going back must not keep shrinking a hand-set box.
+        for idx in (0, 1, 0, 2):
+            win.output_size.setCurrentIndex(idx)
+        self.assertEqual(win.current_page.spec.frame, moved)
+        for _ in range(4):
+            win.rotate_button.click()
+            self.settle(win)
+        for actual, expected in zip(win.current_page.spec.frame.box, moved.box):
+            self.assertAlmostEqual(actual, expected)
+        win.lock_ratio.click()
+        self.assertIsNone(view.aspect)
+        self.assertEqual(view.corners(), free)
+        win.output_size.setCurrentIndex(0)
+        win.lock_ratio.click()
+        self.assertEqual(win.sheet_size, (2480, 3508))
+        self.assertAlmostEqual(view.aspect, 2480 / 3508)
+        self.assertFalse(win.batch_export_button.isEnabled())
+
+    def test_frame_color_and_geometry_without_padding_or_warp(self):
+        from qingscan.scanning import CropFrame, scan_image, default_corners, ScanError
+        with Image.new("RGB", (960, 780), "#163245") as original:
+            ImageDraw.Draw(original).ellipse((360, 270, 599, 509), fill="red")
+            free_quad = [(10, 50), (950, 10), (890, 659), (53, 715)]
+            for target in [(300, 250), (1200, 1000)]:
+                frame = CropFrame((180, 140, 780, 640), target)
+                with scan_image(original, free_quad, strength=0, frame=frame) as rendered:
+                    self.assertEqual(rendered.size, target)
+                    for p in default_corners(*target):
+                        self.assertEqual(rendered.getpixel(tuple(map(int, p))), (22, 50, 69))
+                    with rendered.getchannel("R").point(lambda r: 255 if r > 130 else 0) as red:
+                        left, top, right, bottom = red.getbbox()
+                        self.assertLessEqual(abs(right-left-(bottom-top)), 1)
+            with self.assertRaises(ScanError):
+                scan_image(original, free_quad, frame=CropFrame((0, 0, 900, 120), (640, 640)))
+
     def test_mask_and_transparent_signature_in_saved_pdf(self):
         source = self.root / "原件.pdf"
         with pymupdf.open() as doc:
