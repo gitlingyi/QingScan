@@ -4,6 +4,15 @@
 !/.gitattributes
 !/.gitignore
 !/README.md
+!/LICENSE
+!/THIRD_PARTY_NOTICES.md
+!/docs/
+/docs/*
+!/docs/screenshots/
+/docs/screenshots/*
+!/docs/screenshots/home.png
+!/docs/screenshots/scan.png
+!/docs/screenshots/ocr.png
 !/requirements.txt
 !/setup.cmd
 !/启动轻扫.cmd
